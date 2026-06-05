@@ -16,6 +16,8 @@ header{padding:16px 24px;border-bottom:1px solid var(--border);display:flex;alig
 .meta span+span::before{content:" · "}
 button.theme-toggle{background:none;border:none;cursor:pointer;font-size:14px;color:var(--muted);padding:0}
 button.theme-toggle:hover{color:var(--text)}
+a.back-link{font-size:12px;color:var(--muted);text-decoration:none;font-family:var(--mono)}
+a.back-link:hover{color:var(--text)}
 main{max-width:900px;margin:0 auto;padding:32px 24px}
 h1{font-size:15px;font-weight:500;color:var(--muted);margin-bottom:20px;font-family:var(--mono)}
 .actions{margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap}
@@ -53,6 +55,7 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
       {{end}}
     </span>
     <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">◐</button>
+    {{if .IsOwner}}<a class="back-link" href="/admin">&larr; index</a>{{end}}
   </div>
 </header>
 <main>

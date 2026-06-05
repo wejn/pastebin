@@ -122,7 +122,7 @@ tr.row-expired td{opacity:.55}
     {{$canManage := or $.User.IsAdmin (eq .Owner $.User.Username)}}
     {{$expired := isPastExpiry .ExpiresAt}}
     <tr id="row-{{.ID}}"{{if $expired}} class="row-expired"{{end}}>
-      <td><a class="id" href="/p/{{.ID}}" target="_blank">{{.ID}}</a></td>
+      <td><a class="id" href="/p/{{.ID}}">{{.ID}}</a></td>
       <td class="owner">{{if eq .Owner $.User.Username}}—{{else}}{{.Owner}}{{end}}</td>
       <td>{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</td>
       <td>{{if .Filename.Valid}}file{{else}}text{{end}}</td>
