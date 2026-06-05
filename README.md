@@ -175,8 +175,9 @@ If only `PBIN_INBOX_TOKEN` is set (no `PBIN_TOKEN`), the CLI operates in inbox-o
 | `/p/:id` | Rendered view. Private pastes require session or API token. |
 | `/p/:id/raw` | Inline when possible, download for binary. See security section. |
 | `/p/:id/download` | Forced download (`Content-Disposition: attachment`). |
+| `/p/:id/qr` | QR code PNG (256px) encoding the paste URL. `?for=view\|raw\|download` selects target. Same access rules as viewing. |
 
-Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index.
+Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index. A QR button opens a modal with tabs for view / raw / download.
 
 ---
 
@@ -207,6 +208,8 @@ The CSP sandbox means even `text/html` and `image/svg+xml` pastes render inertly
 - Collapsible upload form with drag & drop and clipboard paste (`^V`)
 - Inbox URLs shown blurred (reveal on hover)
 - Responsive: table layout on desktop, card layout on mobile with three-dot menu for less-common actions
+
+**Pagination:** The paste list uses paginated navigation: **← prev · Page [N ▼] / total · next →**. The page dropdown allows direct jump to any page. Click **load all** 
 
 **Bulk operations (desktop):** click "load all" to load up to 500 pastes (capped with a warning if exceeded). Select rows with checkboxes, then use the sticky toolbar to:
 - Delete selected
@@ -257,6 +260,18 @@ server {
     }
 }
 ```
+
+---
+
+## Tests
+
+End-to-end tests live in `tests/` and run against a real server with a temp SQLite DB:
+
+```sh
+go test ./tests/... -v
+```
+
+The suite covers: auth, paste creation and access control, raw/download/QR endpoints, inbox, sharing, delete, token management, user management, admin index, expiry, the background reaper, content-type detection, and security header invariants. ~55 tests, no mocks.
 
 ---
 
