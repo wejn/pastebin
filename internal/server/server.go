@@ -77,6 +77,9 @@ func New(cfg *config.Config, st *store.Store) (*Server, error) {
 	}
 	s.tmpls = tmpls
 
+	s.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin", http.StatusFound)
+	})
 	s.mux.HandleFunc("POST /api/paste", s.apiCreate)
 	s.mux.HandleFunc("DELETE /api/paste/{id}", s.apiDelete)
 	s.mux.HandleFunc("POST /api/paste/{id}/share", s.apiShareAdd)
