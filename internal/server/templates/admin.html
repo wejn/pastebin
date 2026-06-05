@@ -82,7 +82,7 @@ tr:hover td{background:var(--surface)}
     {{if .HasMore}}<a href="/admin?page={{add1 .Page}}">next &rarr;</a>{{end}}
   </div>
 
-  {{if .APIToken}}
+  {{if .User.Username}}
   <button class="upload-toggle" onclick="document.getElementById('upform').classList.toggle('open')">+ new paste</button>
   <div class="upload-form" id="upform">
     <div class="drop-hint" id="drophint">drag & drop a file here, or paste from clipboard (^V)</div>
@@ -170,11 +170,10 @@ async function doUpload(file, textOverride) {
     fd.append('body', text);
   }
 
-  const r = await fetch('/api/paste', {
-    method: 'POST',
-    headers: {'Authorization': 'Bearer ' + API_TOKEN},
-    body: fd
-  });
+  const headers = {};
+  if (API_TOKEN) headers['Authorization'] = 'Bearer ' + API_TOKEN;
+
+  const r = await fetch('/api/paste', {method:'POST', headers, body:fd});
   const data = await r.json();
   if (r.ok) {
     status.innerHTML = '<a href="' + data.url + '" target="_blank">' + data.url + '</a>';
