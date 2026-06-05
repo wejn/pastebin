@@ -326,16 +326,25 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 
 	// Text body takes priority
 	if paste.Body.Valid && paste.Body.String != "" {
+		name := paste.ID + ".txt"
+		if paste.Title.Valid && paste.Title.String != "" {
+			name = paste.Title.String + ".txt"
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
 		w.Write([]byte(paste.Body.String))
 		return
 	}
 
-	// File — serve inline
+	// File — serve inline with original filename so browser saves it correctly
 	if paste.FilePath.Valid {
 		ct := "application/octet-stream"
 		if paste.ContentType.Valid && paste.ContentType.String != "" {
 			ct = paste.ContentType.String
+		}
+		name := filepath.Base(paste.FilePath.String)
+		if paste.Filename.Valid && paste.Filename.String != "" {
+			name = paste.Filename.String
 		}
 		f, err := os.Open(paste.FilePath.String)
 		if err != nil {
@@ -344,6 +353,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		}
 		defer f.Close()
 		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
 		if paste.FileSize.Valid {
 			w.Header().Set("Content-Length", strconv.FormatInt(paste.FileSize.Int64, 10))
 		}
