@@ -17,6 +17,18 @@ func NewUserStore(db *sql.DB) *UserStore {
 	return &UserStore{db: db}
 }
 
+// Create inserts a new user. Returns ErrNotFound-equivalent if username already exists.
+func (s *UserStore) Create(username, passwordHash string, isAdmin bool) error {
+	admin := 0
+	if isAdmin {
+		admin = 1
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO users (username, password_hash, admin)
+		VALUES (?, ?, ?)`, username, nullableStr(passwordHash), admin)
+	return err
+}
+
 // Upsert inserts a user if they don't exist yet (seed from config).
 func (s *UserStore) Upsert(username, passwordHash string, isAdmin bool) error {
 	admin := 0

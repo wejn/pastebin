@@ -36,6 +36,13 @@ tr:hover td{background:var(--surface)}
 .disable-btn:hover{border-color:#f06060;color:#f06060}
 .form-error{font-size:11px;color:#f06060}
 .self-note{font-size:11px;color:var(--muted);font-style:italic}
+.create-form{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.section-title{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.form-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.create-form input[type=text],.create-form input[type=password]{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:12px;padding:6px 10px}
+.create-form input:focus{outline:none;border-color:var(--accent)}
+.admin-label{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer}
+.create-btn{background:var(--accent);color:#0f0f0f;border:none;border-radius:4px;padding:6px 16px;font-family:var(--mono);font-size:12px;font-weight:600;cursor:pointer}
 </style>
 <script>
 (function(){
@@ -55,6 +62,18 @@ tr:hover td{background:var(--surface)}
   </div>
 </header>
 <main>
+  <div class="create-form">
+    <div class="section-title">new user</div>
+    {{if .CreateError}}<div class="form-error">{{.CreateError}}</div>{{end}}
+    <form method="POST" action="/admin/users">
+      <div class="form-row">
+        <input type="text" name="username" placeholder="username" required autocomplete="off">
+        <input type="password" name="password" placeholder="password (min 8 chars)" required autocomplete="new-password">
+        <label class="admin-label"><input type="checkbox" name="admin" value="true"> admin</label>
+        <button type="submit" class="create-btn">create</button>
+      </div>
+    </form>
+  </div>
   <table>
     <thead><tr>
       <th>username</th>

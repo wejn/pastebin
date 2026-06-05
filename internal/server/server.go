@@ -118,6 +118,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	s.mux.HandleFunc("POST /admin/tokens", s.adminTokenCreate)
 	s.mux.HandleFunc("POST /admin/tokens/{id}/revoke", s.adminTokenRevoke)
 	s.mux.HandleFunc("GET /admin/users", s.adminUsersPage)
+	s.mux.HandleFunc("POST /admin/users", s.adminUserCreate)
 	s.mux.HandleFunc("POST /admin/users/{username}/password", s.adminUserSetPassword)
 	s.mux.HandleFunc("POST /admin/users/{username}/toggle-admin", s.adminUserToggleAdmin)
 	s.mux.HandleFunc("POST /admin/users/{username}/disable", s.adminUserDisable)
@@ -954,6 +955,51 @@ func (s *Server) adminTokenRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- User management -------------------------------------------------------
+
+func (s *Server) adminUserCreate(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	if !user.IsAdmin {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	r.ParseForm()
+	username := strings.TrimSpace(r.FormValue("username"))
+	password := r.FormValue("password")
+	isAdmin := truthy(r.FormValue("admin"))
+
+	renderErr := func(msg string) {
+		users, _ := s.users.List()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		s.render(w, "users.html", map[string]interface{}{
+			"User":        user,
+			"Users":       users,
+			"CreateError": msg,
+		})
+	}
+
+	if username == "" {
+		renderErr("username is required")
+		return
+	}
+	if len(password) < 8 {
+		renderErr("password must be at least 8 characters")
+		return
+	}
+	hash, err := store.HashPassword(password)
+	if err != nil {
+		renderErr("hash error")
+		return
+	}
+	if err := s.users.Create(username, hash, isAdmin); err != nil {
+		renderErr("username already exists")
+		return
+	}
+	http.Redirect(w, r, "/admin/users", http.StatusFound)
+}
 
 func (s *Server) adminUsersPage(w http.ResponseWriter, r *http.Request) {
 	user := s.requireSession(w, r)
