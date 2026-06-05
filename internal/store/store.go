@@ -320,6 +320,13 @@ func (s *Store) PurgeExpired() (int64, error) {
 	return res.RowsAffected()
 }
 
+// SetExpiry directly sets the expiry time on a paste. Primarily for testing.
+func (s *Store) SetExpiry(id string, t time.Time) error {
+	_, err := s.db.Exec(`UPDATE pastes SET expires_at=? WHERE id=?`,
+		t.UTC().Format(time.RFC3339), id)
+	return err
+}
+
 // ExtendExpiry sets or extends the expiry of a paste by the given number of days.
 // If the paste already has a future expiry, days are added to that; if it has
 // no expiry or has already expired, the new expiry is set from now.

@@ -1,0 +1,957 @@
+package tests
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yourname/pbin/internal/store"
+)
+
+// ----------------------------------------------------------------------------
+// Auth
+// ----------------------------------------------------------------------------
+
+func TestAuth_Login(t *testing.T) {
+	h := newHarness(t)
+
+	t.Run("valid credentials redirect to admin", func(t *testing.T) {
+		c := h.client()
+		resp := h.postForm(c, "/admin/login", "username=alice&password=alicepw")
+		defer resp.Body.Close()
+		h.assertRedirect(resp)
+		loc := resp.Header.Get("Location")
+		if !strings.Contains(loc, "/admin") {
+			t.Errorf("redirect to %q, want /admin", loc)
+		}
+	})
+
+	t.Run("wrong password returns 200 with error", func(t *testing.T) {
+		c := h.client()
+		resp := h.postForm(c, "/admin/login", "username=alice&password=wrong")
+		defer resp.Body.Close()
+		// Login page re-renders with error, status 200
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("status %d, want 200", resp.StatusCode)
+		}
+	})
+
+	t.Run("unknown user returns 200 with error", func(t *testing.T) {
+		c := h.client()
+		resp := h.postForm(c, "/admin/login", "username=nobody&password=x")
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("status %d, want 200", resp.StatusCode)
+		}
+	})
+
+	t.Run("protected endpoint without session redirects to login", func(t *testing.T) {
+		c := h.client()
+		resp := h.get(c, "/admin")
+		defer resp.Body.Close()
+		h.assertRedirect(resp)
+	})
+
+	t.Run("logout clears session", func(t *testing.T) {
+		c := h.loginAs("alice")
+		resp := h.postForm(c, "/admin/logout", "")
+		resp.Body.Close()
+		// Subsequent request should redirect
+		resp2 := h.get(c, "/admin")
+		defer resp2.Body.Close()
+		h.assertRedirect(resp2)
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Paste creation — API
+// ----------------------------------------------------------------------------
+
+func TestPasteCreate_API(t *testing.T) {
+	h := newHarness(t)
+
+	t.Run("text body returns id and url", func(t *testing.T) {
+		resp, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "hello world"})
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		if pr.ID == "" {
+			t.Error("expected non-empty id")
+		}
+		if !strings.Contains(pr.URL, "/p/") {
+			t.Errorf("url %q doesn't look right", pr.URL)
+		}
+	})
+
+	t.Run("file upload stores filename and content-type", func(t *testing.T) {
+		resp, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "hello.txt",
+			fileContent: []byte("hello from file"),
+			fileType:    "text/plain",
+		})
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+
+		paste, err := h.st.Get(pr.ID, "alice")
+		if err != nil {
+			t.Fatalf("get paste: %v", err)
+		}
+		if !paste.Filename.Valid || paste.Filename.String != "hello.txt" {
+			t.Errorf("filename = %v, want hello.txt", paste.Filename)
+		}
+	})
+
+	t.Run("public=true makes paste publicly accessible", func(t *testing.T) {
+		resp, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "public content", public: true})
+		resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+
+		// Fetch without auth
+		resp2 := h.get(nil, "/p/"+pr.ID)
+		defer resp2.Body.Close()
+		h.assertStatus(resp2, http.StatusOK)
+	})
+
+	t.Run("ttl_days sets expiry", func(t *testing.T) {
+		resp, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "expires soon", ttlDays: 7})
+		resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+
+		paste, err := h.st.Get(pr.ID, "alice")
+		if err != nil {
+			t.Fatalf("get paste: %v", err)
+		}
+		if !paste.ExpiresAt.Valid {
+			t.Error("expected ExpiresAt to be set")
+		}
+	})
+
+	t.Run("no token returns 401", func(t *testing.T) {
+		resp, _ := h.createPasteAPI("", pasteOpts{body: "no auth"})
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusUnauthorized)
+	})
+
+	t.Run("expired token returns 401", func(t *testing.T) {
+		expired := h.seedExpiredToken("alice")
+		resp, _ := h.createPasteAPI(expired, pasteOpts{body: "expired token"})
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusUnauthorized)
+	})
+
+	t.Run("file exceeding max_file_size returns 413", func(t *testing.T) {
+		big := make([]byte, 2*1024*1024) // 2 MB, limit is 1 MB
+		resp, _ := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "big.bin",
+			fileContent: big,
+		})
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusRequestEntityTooLarge)
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Paste retrieval — access control
+// ----------------------------------------------------------------------------
+
+func TestPasteGet_AccessControl(t *testing.T) {
+	h := newHarness(t)
+
+	// Create a private paste owned by alice
+	_, alicePriv := h.createPasteAPI(h.aliceToken, pasteOpts{body: "alice private"})
+	// Create a public paste owned by alice
+	_, alicePub := h.createPasteAPI(h.aliceToken, pasteOpts{body: "alice public", public: true})
+	// Create a paste shared with bob
+	_, aliceShared := h.createPasteAPI(h.aliceToken, pasteOpts{body: "shared with bob"})
+	// Share aliceShared with bob via API
+	shareReq, _ := http.NewRequest("POST", h.url("/api/paste/"+aliceShared.ID+"/share"), strings.NewReader("username=bob"))
+	shareReq.Header.Set("Authorization", "Bearer "+h.aliceToken)
+	shareReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	shareResp, _ := http.DefaultClient.Do(shareReq)
+	shareResp.Body.Close()
+
+	bobSession := h.loginAs("bob")
+	aliceSession := h.loginAs("alice")
+
+	t.Run("owner can view own private paste (session)", func(t *testing.T) {
+		resp := h.get(aliceSession, "/p/"+alicePriv.ID)
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+	})
+
+	t.Run("public paste accessible without auth", func(t *testing.T) {
+		resp := h.get(nil, "/p/"+alicePub.ID)
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+	})
+
+	t.Run("private paste denied without auth", func(t *testing.T) {
+		resp := h.get(nil, "/p/"+alicePriv.ID)
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("expected non-200 for private paste without auth")
+		}
+	})
+
+	t.Run("private paste denied to other user", func(t *testing.T) {
+		resp := h.get(bobSession, "/p/"+alicePriv.ID)
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("bob should not be able to view alice's private paste")
+		}
+	})
+
+	t.Run("shared paste accessible to grantee", func(t *testing.T) {
+		resp := h.get(bobSession, "/p/"+aliceShared.ID)
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+	})
+
+	t.Run("nonexistent paste returns 404", func(t *testing.T) {
+		resp := h.get(aliceSession, "/p/doesnotexist")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusNotFound)
+	})
+
+	t.Run("expired paste returns 404", func(t *testing.T) {
+		exp := time.Now().Add(-1 * time.Hour)
+		err := h.st.Create(store.CreateParams{
+			ID:        "expiredpaste",
+			Owner:     "alice",
+			Body:      "gone",
+			Public:    true,
+			ExpiresAt: exp,
+		})
+		if err != nil {
+			t.Fatalf("create expired paste: %v", err)
+		}
+		resp := h.get(aliceSession, "/p/expiredpaste")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusNotFound)
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Raw endpoint — content-type normalisation and security headers
+// ----------------------------------------------------------------------------
+
+func TestPasteRaw(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	securityHeaders := func(t *testing.T, resp *http.Response) {
+		t.Helper()
+		h.assertHeader(resp, "Content-Security-Policy", "sandbox")
+		h.assertHeader(resp, "X-Content-Type-Options", "nosniff")
+	}
+
+	t.Run("text paste served inline with CSP sandbox", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "hello.txt", fileContent: []byte("hello"), fileType: "text/plain",
+		})
+		resp := h.get(aliceSession, "/p/"+pr.ID+"/raw")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		securityHeaders(t, resp)
+		h.assertHeader(resp, "Content-Disposition", "inline")
+	})
+
+	t.Run("binary paste served as attachment", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "data.bin",
+			fileContent: []byte{0x00, 0x01, 0x02, 0x03, 0xFF, 0xFE},
+			fileType:    "application/octet-stream",
+		})
+		resp := h.get(aliceSession, "/p/"+pr.ID+"/raw")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		securityHeaders(t, resp)
+		h.assertHeader(resp, "Content-Disposition", "attachment")
+	})
+
+	t.Run("application/x-ruby normalised to text/plain for raw", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "script.rb",
+			fileContent: []byte(`puts "hello"`),
+			fileType:    "application/x-ruby",
+		})
+		resp := h.get(aliceSession, "/p/"+pr.ID+"/raw")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		h.assertHeader(resp, "Content-Type", "text/plain")
+		h.assertHeader(resp, "Content-Disposition", "inline")
+	})
+
+	t.Run("image/svg+xml served as-is inline (not downgraded)", func(t *testing.T) {
+		svgContent := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><circle r="10"/></svg>`)
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "icon.svg",
+			fileContent: svgContent,
+			fileType:    "image/svg+xml",
+		})
+		resp := h.get(aliceSession, "/p/"+pr.ID+"/raw")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		h.assertHeader(resp, "Content-Type", "image/svg+xml")
+		h.assertHeader(resp, "Content-Disposition", "inline")
+		securityHeaders(t, resp)
+	})
+
+	t.Run("private paste raw denied without auth", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "secret"})
+		resp := h.get(nil, "/p/"+pr.ID+"/raw")
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("expected non-200 for private raw without auth")
+		}
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Download endpoint
+// ----------------------------------------------------------------------------
+
+func TestPasteDownload(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	t.Run("download always returns attachment disposition", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "hello.txt", fileContent: []byte("hello"), fileType: "text/plain",
+		})
+		resp := h.get(aliceSession, "/p/"+pr.ID+"/download")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		h.assertHeader(resp, "Content-Disposition", "attachment")
+	})
+
+	t.Run("private paste download denied without auth", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "secret"})
+		resp := h.get(nil, "/p/"+pr.ID+"/download")
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("expected non-200 for private download without auth")
+		}
+	})
+}
+
+// ----------------------------------------------------------------------------
+// QR endpoint
+// ----------------------------------------------------------------------------
+
+func TestPasteQR(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+	_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "qr test"})
+
+	for _, target := range []string{"view", "raw", "download"} {
+		t.Run("qr?for="+target+" returns valid PNG", func(t *testing.T) {
+			resp := h.get(aliceSession, fmt.Sprintf("/p/%s/qr?for=%s", pr.ID, target))
+			defer resp.Body.Close()
+			h.assertStatus(resp, http.StatusOK)
+			h.assertHeader(resp, "Content-Type", "image/png")
+			body, _ := io.ReadAll(resp.Body)
+			if !isPNG(body) {
+				t.Error("response is not a valid PNG")
+			}
+		})
+	}
+
+	t.Run("private paste QR denied without auth", func(t *testing.T) {
+		resp := h.get(nil, "/p/"+pr.ID+"/qr")
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("expected non-200 for private QR without auth")
+		}
+	})
+
+	t.Run("public paste QR accessible without auth", func(t *testing.T) {
+		_, pubPR := h.createPasteAPI(h.aliceToken, pasteOpts{body: "public qr", public: true})
+		resp := h.get(nil, "/p/"+pubPR.ID+"/qr")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Inbox
+// ----------------------------------------------------------------------------
+
+func TestInbox(t *testing.T) {
+	h := newHarness(t)
+
+	t.Run("inbox token creates paste owned by token owner", func(t *testing.T) {
+		resp, pr := h.createPasteInbox(h.inboxToken, pasteOpts{body: "inbox content"})
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+
+		paste, err := h.st.Get(pr.ID, "alice")
+		if err != nil {
+			t.Fatalf("get paste: %v", err)
+		}
+		if paste.Owner != "alice" {
+			t.Errorf("owner = %q, want alice", paste.Owner)
+		}
+	})
+
+	t.Run("inbox paste is always private even if public=true requested", func(t *testing.T) {
+		resp, pr := h.createPasteInbox(h.inboxToken, pasteOpts{body: "should be private", public: true})
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+
+		paste, err := h.st.Get(pr.ID, "alice")
+		if err != nil {
+			t.Fatalf("get paste: %v", err)
+		}
+		if paste.Public {
+			t.Error("inbox paste should always be private")
+		}
+	})
+
+	t.Run("api token rejected at inbox endpoint", func(t *testing.T) {
+		// Inbox URL takes token in path; using a wrong token value should 404 or 401
+		resp, _ := h.createPasteInbox(h.aliceToken, pasteOpts{body: "wrong token kind"})
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("api token should not be accepted at inbox endpoint")
+		}
+	})
+
+	t.Run("expired inbox token rejected", func(t *testing.T) {
+		exp := time.Now().Add(-1 * time.Hour)
+		tok, _ := h.ts.Create("alice", store.TokenKindInbox, "exp-inbox", &exp)
+		resp, _ := h.createPasteInbox(tok.Value, pasteOpts{body: "expired"})
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("expired inbox token should be rejected")
+		}
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Sharing API
+// ----------------------------------------------------------------------------
+
+func TestSharing(t *testing.T) {
+	h := newHarness(t)
+	bobSession := h.loginAs("bob")
+
+	t.Run("share grants grantee read access", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "share me"})
+
+		// Verify bob can't access it yet
+		resp := h.get(bobSession, "/p/"+pr.ID)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Fatal("bob should not have access before share grant")
+		}
+
+		// Grant access
+		req, _ := http.NewRequest("POST", h.url("/api/paste/"+pr.ID+"/share"), strings.NewReader("username=bob"))
+		req.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		shareResp, _ := http.DefaultClient.Do(req)
+		shareResp.Body.Close()
+		h.assertStatus(shareResp, http.StatusOK)
+
+		// Now bob can access
+		resp2 := h.get(bobSession, "/p/"+pr.ID)
+		defer resp2.Body.Close()
+		h.assertStatus(resp2, http.StatusOK)
+	})
+
+	t.Run("revoke removes grantee access", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "revoke me"})
+
+		// Grant
+		req, _ := http.NewRequest("POST", h.url("/api/paste/"+pr.ID+"/share"), strings.NewReader("username=bob"))
+		req.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		grantResp, _ := http.DefaultClient.Do(req)
+		grantResp.Body.Close()
+
+		// Revoke
+		revokeResp := h.deleteBearer(h.aliceToken, "/api/paste/"+pr.ID+"/share/bob")
+		defer revokeResp.Body.Close()
+		h.assertStatus(revokeResp, http.StatusOK)
+
+		// Bob no longer has access
+		resp := h.get(bobSession, "/p/"+pr.ID)
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("bob should not have access after revoke")
+		}
+	})
+
+	t.Run("non-owner cannot share another user's paste", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "alice's paste"})
+		req, _ := http.NewRequest("POST", h.url("/api/paste/"+pr.ID+"/share"), strings.NewReader("username=alice"))
+		req.Header.Set("Authorization", "Bearer "+h.bobToken)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, _ := http.DefaultClient.Do(req)
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("bob should not be able to share alice's paste")
+		}
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Delete
+// ----------------------------------------------------------------------------
+
+func TestDelete(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	t.Run("owner can delete paste and file is removed", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "todelete.txt",
+			fileContent: []byte("delete me"),
+		})
+
+		// Find the file path
+		paste, err := h.st.Get(pr.ID, "alice")
+		if err != nil {
+			t.Fatalf("get paste: %v", err)
+		}
+		filePath := ""
+		if paste.FilePath.Valid {
+			filePath = paste.FilePath.String
+		}
+
+		resp := h.postForm(aliceSession, "/admin/paste/"+pr.ID+"/delete", "")
+		defer resp.Body.Close()
+		h.assertRedirect(resp)
+
+		// Paste gone from DB
+		_, err = h.st.Get(pr.ID, "alice")
+		if err == nil {
+			t.Error("paste should be gone from DB after delete")
+		}
+
+		// File gone from disk
+		if filePath != "" {
+			h.assertFileGone(filePath)
+		}
+	})
+
+	t.Run("non-owner cannot delete", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "alice's"})
+		bobSession := h.loginAs("bob")
+		resp := h.postForm(bobSession, "/admin/paste/"+pr.ID+"/delete", "")
+		defer resp.Body.Close()
+		// Should not succeed — paste still exists
+		_, err := h.st.Get(pr.ID, "alice")
+		if err != nil {
+			t.Error("alice's paste should still exist after bob tried to delete it")
+		}
+	})
+
+	t.Run("admin can delete any paste", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.bobToken, pasteOpts{body: "bob's paste"})
+		resp := h.postForm(aliceSession, "/admin/paste/"+pr.ID+"/delete", "")
+		defer resp.Body.Close()
+		_, err := h.st.Get(pr.ID, "bob")
+		if err == nil {
+			t.Error("admin should be able to delete bob's paste")
+		}
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Token management
+// ----------------------------------------------------------------------------
+
+func TestTokens(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	t.Run("create and revoke api token", func(t *testing.T) {
+		// Create via admin UI
+		resp := h.postForm(aliceSession, "/admin/tokens", "kind=api&label=mytoken&owner=alice")
+		defer resp.Body.Close()
+		h.assertRedirect(resp)
+
+		// List tokens and find the new one
+		toks, err := h.ts.ListByOwner("alice")
+		if err != nil {
+			t.Fatalf("list tokens: %v", err)
+		}
+		var newTok *store.Token
+		for i := range toks {
+			if toks[i].Label.Valid && toks[i].Label.String == "mytoken" {
+				newTok = &toks[i]
+			}
+		}
+		if newTok == nil {
+			t.Fatal("newly created token not found")
+		}
+
+		// Token works for API
+		r, _ := h.createPasteAPI(newTok.Value, pasteOpts{body: "via new token"})
+		r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+
+		// Revoke
+		revokeResp := h.postForm(aliceSession, fmt.Sprintf("/admin/tokens/%d/revoke", newTok.ID), "")
+		defer revokeResp.Body.Close()
+		h.assertRedirect(revokeResp)
+
+		// Token no longer works
+		r2, _ := h.createPasteAPI(newTok.Value, pasteOpts{body: "should fail"})
+		r2.Body.Close()
+		h.assertStatus(r2, http.StatusUnauthorized)
+	})
+
+	t.Run("inbox token is not accepted for API endpoint", func(t *testing.T) {
+		r, _ := h.createPasteAPI(h.inboxToken, pasteOpts{body: "wrong kind"})
+		defer r.Body.Close()
+		h.assertStatus(r, http.StatusUnauthorized)
+	})
+
+	t.Run("create token with expiry", func(t *testing.T) {
+		exp := time.Now().Add(-1 * time.Hour) // already expired
+		tok, err := h.ts.Create("alice", store.TokenKindAPI, "expiring", &exp)
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		r, _ := h.createPasteAPI(tok.Value, pasteOpts{body: "expired"})
+		defer r.Body.Close()
+		h.assertStatus(r, http.StatusUnauthorized)
+	})
+}
+
+// ----------------------------------------------------------------------------
+// User management (admin only)
+// ----------------------------------------------------------------------------
+
+func TestUserManagement(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+	bobSession := h.loginAs("bob")
+
+	t.Run("admin can create new user", func(t *testing.T) {
+		resp := h.postForm(aliceSession, "/admin/users", "username=charlie&password=charliepassword")
+		defer resp.Body.Close()
+		h.assertRedirect(resp)
+
+		// charlie can now log in
+		c := h.client()
+		loginResp := h.postForm(c, "/admin/login", "username=charlie&password=charliepassword")
+		defer loginResp.Body.Close()
+		h.assertRedirect(loginResp)
+	})
+
+	t.Run("non-admin cannot access users page", func(t *testing.T) {
+		resp := h.get(bobSession, "/admin/users")
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("non-admin should not access /admin/users")
+		}
+	})
+
+	t.Run("admin can change another user's password", func(t *testing.T) {
+		resp := h.postForm(aliceSession, "/admin/users/bob/password",
+			"new_password=newbobpw99&confirm_password=newbobpw99")
+		defer resp.Body.Close()
+		h.assertRedirect(resp)
+
+		// Bob can now log in with new password
+		c := h.client()
+		loginResp := h.postForm(c, "/admin/login", "username=bob&password=newbobpw99")
+		defer loginResp.Body.Close()
+		h.assertRedirect(loginResp)
+	})
+
+	t.Run("non-admin cannot change other user's password", func(t *testing.T) {
+		// bob tries to change alice's password
+		resp := h.postForm(bobSession, "/admin/users/alice/password",
+			"new_password=hacked&confirm_password=hacked")
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Error("non-admin should not change another user's password")
+		}
+	})
+
+	t.Run("admin can toggle admin status", func(t *testing.T) {
+		// Make bob admin
+		resp := h.postForm(aliceSession, "/admin/users/bob/toggle-admin", "admin=true")
+		defer resp.Body.Close()
+		h.assertRedirect(resp)
+
+		user, err := h.us.Get("bob")
+		if err != nil {
+			t.Fatalf("get bob: %v", err)
+		}
+		if !user.IsAdmin {
+			t.Error("bob should now be admin")
+		}
+
+		// Revoke admin
+		resp2 := h.postForm(aliceSession, "/admin/users/bob/toggle-admin", "admin=false")
+		defer resp2.Body.Close()
+		h.assertRedirect(resp2)
+
+		user2, _ := h.us.Get("bob")
+		if user2.IsAdmin {
+			t.Error("bob should no longer be admin")
+		}
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Admin index — visibility and pagination
+// ----------------------------------------------------------------------------
+
+func TestAdminIndex(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+	bobSession := h.loginAs("bob")
+
+	// Create pastes for both users
+	for i := 0; i < 3; i++ {
+		h.createPasteAPI(h.aliceToken, pasteOpts{body: fmt.Sprintf("alice paste %d", i)})
+	}
+	h.createPasteAPI(h.bobToken, pasteOpts{body: "bob paste"})
+
+	t.Run("non-admin sees only own pastes", func(t *testing.T) {
+		resp := h.get(bobSession, "/admin")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		body := readBody(resp)
+		if strings.Contains(body, "alice paste") {
+			t.Error("bob should not see alice's pastes")
+		}
+		if !strings.Contains(body, "bob paste") {
+			t.Error("bob should see his own paste")
+		}
+	})
+
+	t.Run("admin sees all pastes", func(t *testing.T) {
+		resp := h.get(aliceSession, "/admin")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		body := readBody(resp)
+		if !strings.Contains(body, "bob") {
+			t.Error("admin should see all users' pastes")
+		}
+	})
+
+	t.Run("all=1 mode returns AllMode banner", func(t *testing.T) {
+		resp := h.get(aliceSession, "/admin?all=1")
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		body := readBody(resp)
+		if !strings.Contains(body, "all pastes loaded") && !strings.Contains(body, "showing first") {
+			t.Error("all=1 should show all-mode banner")
+		}
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Expiry management
+// ----------------------------------------------------------------------------
+
+func TestExpiry(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	t.Run("extend adds days to expiry", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "extend me", ttlDays: 1})
+		paste, _ := h.st.Get(pr.ID, "alice")
+		before := paste.ExpiresAt.String
+
+		resp := h.postForm(aliceSession, "/admin/paste/"+pr.ID+"/extend", "days=7")
+		defer resp.Body.Close()
+		h.assertRedirect(resp)
+
+		paste2, _ := h.st.Get(pr.ID, "alice")
+		if paste2.ExpiresAt.String == before {
+			t.Error("expiry should have changed after extend")
+		}
+	})
+
+	t.Run("unexpire clears expiry", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "unexpire me", ttlDays: 1})
+
+		resp := h.postForm(aliceSession, "/admin/paste/"+pr.ID+"/unexpire", "")
+		defer resp.Body.Close()
+		h.assertRedirect(resp)
+
+		paste, _ := h.st.Get(pr.ID, "alice")
+		if paste.ExpiresAt.Valid {
+			t.Error("ExpiresAt should be cleared after unexpire")
+		}
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Reaper
+// ----------------------------------------------------------------------------
+
+func TestReaper(t *testing.T) {
+	h := newHarness(t)
+
+	t.Run("PurgeExpired removes paste and file from disk", func(t *testing.T) {
+		// Create paste with content
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "reaped.txt",
+			fileContent: []byte("to be reaped"),
+		})
+
+		paste, err := h.st.Get(pr.ID, "alice")
+		if err != nil {
+			t.Fatalf("get paste: %v", err)
+		}
+		filePath := ""
+		if paste.FilePath.Valid {
+			filePath = paste.FilePath.String
+		}
+
+		// Manually expire it in the DB
+		h.st.SetExpiry(pr.ID, time.Now().Add(-1*time.Hour))
+
+		// Run purge
+		purged, err := h.st.PurgeExpired()
+		if err != nil {
+			t.Fatalf("PurgeExpired: %v", err)
+		}
+		if purged == 0 {
+			t.Error("expected at least 1 paste to be purged")
+		}
+
+		// Paste gone from DB
+		_, err = h.st.Get(pr.ID, "alice")
+		if err == nil {
+			t.Error("paste should be gone after purge")
+		}
+
+		// File gone from disk
+		if filePath != "" {
+			h.assertFileGone(filePath)
+		}
+	})
+}
+
+// ----------------------------------------------------------------------------
+// Content-type detection
+// ----------------------------------------------------------------------------
+
+func TestContentTypeDetection(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	cases := []struct {
+		name            string
+		filename        string
+		content         []byte
+		uploadType      string
+		wantStoredType  string // substring
+		wantRawType     string // substring
+		wantDisposition string // "inline" or "attachment"
+	}{
+		{
+			name: "ruby file stored as x-ruby, raw as text/plain",
+			filename: "app.rb", content: []byte(`puts "hello"`),
+			uploadType: "application/x-ruby",
+			wantStoredType: "application/x-ruby", wantRawType: "text/plain", wantDisposition: "inline",
+		},
+		{
+			name: "svg stored and served inline as image/svg+xml",
+			filename: "icon.svg", content: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`),
+			uploadType: "image/svg+xml",
+			wantStoredType: "image/svg+xml", wantRawType: "image/svg+xml", wantDisposition: "inline",
+		},
+		{
+			name: "text file with octet-stream upload type gets sniffed as text/plain",
+			filename: "notes.txt", content: []byte("plain text content here"),
+			uploadType: "application/octet-stream",
+			wantStoredType: "text/plain", wantRawType: "text/plain", wantDisposition: "inline",
+		},
+		{
+			name: "binary data with octet-stream stays binary",
+			filename: "data.bin", content: []byte{0x00, 0x01, 0x02, 0xFF, 0xFE, 0xFD, 0x00, 0x00},
+			uploadType: "application/octet-stream",
+			wantStoredType: "application/octet-stream", wantRawType: "application/octet-stream", wantDisposition: "attachment",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+				filename:    tc.filename,
+				fileContent: tc.content,
+				fileType:    tc.uploadType,
+			})
+
+			paste, err := h.st.Get(pr.ID, "alice")
+			if err != nil {
+				t.Fatalf("get paste: %v", err)
+			}
+			if tc.wantStoredType != "" && paste.ContentType.Valid {
+				if !strings.Contains(paste.ContentType.String, tc.wantStoredType) {
+					t.Errorf("stored content-type %q, want to contain %q",
+						paste.ContentType.String, tc.wantStoredType)
+				}
+			}
+
+			resp := h.get(aliceSession, "/p/"+pr.ID+"/raw")
+			defer resp.Body.Close()
+			h.assertHeader(resp, "Content-Type", tc.wantRawType)
+			h.assertHeader(resp, "Content-Disposition", tc.wantDisposition)
+		})
+	}
+}
+
+// ----------------------------------------------------------------------------
+// Security invariants across endpoints
+// ----------------------------------------------------------------------------
+
+func TestSecurityInvariants(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+	_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+		filename: "test.txt", fileContent: []byte("test"), fileType: "text/plain",
+	})
+
+	rawEndpoints := []string{
+		"/p/" + pr.ID + "/raw",
+		"/p/" + pr.ID + "/download",
+	}
+
+	for _, path := range rawEndpoints {
+		t.Run("CSP sandbox on "+path, func(t *testing.T) {
+			resp := h.get(aliceSession, path)
+			defer resp.Body.Close()
+			h.assertHeader(resp, "Content-Security-Policy", "sandbox")
+		})
+		t.Run("nosniff on "+path, func(t *testing.T) {
+			resp := h.get(aliceSession, path)
+			defer resp.Body.Close()
+			h.assertHeader(resp, "X-Content-Type-Options", "nosniff")
+		})
+	}
+
+	t.Run("login cookie is HttpOnly", func(t *testing.T) {
+		c := h.client()
+		resp := h.postForm(c, "/admin/login", "username=alice&password=alicepw")
+		defer resp.Body.Close()
+		setCookie := resp.Header.Get("Set-Cookie")
+		if !strings.Contains(strings.ToLower(setCookie), "httponly") {
+			t.Errorf("Set-Cookie missing HttpOnly: %q", setCookie)
+		}
+	})
+
+	t.Run("login cookie is SameSite=Lax", func(t *testing.T) {
+		c := h.client()
+		resp := h.postForm(c, "/admin/login", "username=alice&password=alicepw")
+		defer resp.Body.Close()
+		setCookie := resp.Header.Get("Set-Cookie")
+		if !strings.Contains(strings.ToLower(setCookie), "samesite=lax") {
+			t.Errorf("Set-Cookie missing SameSite=Lax: %q", setCookie)
+		}
+	})
+}
