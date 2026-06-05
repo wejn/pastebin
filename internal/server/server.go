@@ -319,11 +319,11 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// If body looks binary, replace it with a hex dump.
+	// If body looks binary, hex-dump it instead of rendering as text.
 	if paste.Body.Valid && paste.Body.String != "" && !isPrintableText(paste.Body.String) {
 		paste.FileContent = sql.NullString{String: hexDumpBytes([]byte(paste.Body.String)), Valid: true}
 		paste.IsHexDump = true
-		paste.Body = sql.NullString{} // suppress normal body rendering
+		paste.IsBinaryBody = true
 	}
 
 	// Build view context — visibility/sharing info only shown to owner or admin.

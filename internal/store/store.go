@@ -27,6 +27,8 @@ type Paste struct {
 	FileContent sql.NullString
 	// IsHexDump is true when FileContent contains an xxd-style hex dump.
 	IsHexDump bool
+	// IsBinaryBody is true when the body was binary and is being hex-dumped.
+	IsBinaryBody bool
 }
 
 type CreateParams struct {

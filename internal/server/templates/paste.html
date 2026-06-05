@@ -71,11 +71,15 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
   </div>
   {{else if .Body.Valid}}
   <div class="actions">
+    {{if .IsBinaryBody}}
+    <a class="btn" href="/p/{{.ID}}/raw">download raw</a>
+    {{else}}
     <a class="btn" href="/p/{{.ID}}/raw">raw</a>
+    {{end}}
   </div>
   {{end}}
 
-  {{if .Body.Valid}}
+  {{if and .Body.Valid (not .IsBinaryBody)}}
   <pre>{{.Body.String}}</pre>
   {{end}}
 
