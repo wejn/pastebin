@@ -189,7 +189,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pasteID := newID()
-	bucket := filepath.Join(s.cfg.UploadsDir, pasteID[:2])
+	bucket := filepath.Join(s.cfg.UploadsDir, owner, pasteID[:2])
 	if err := os.MkdirAll(bucket, 0755); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "cannot create upload dir")
 		return
@@ -297,7 +297,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pasteID := newID()
-	bucket := filepath.Join(s.cfg.UploadsDir, pasteID[:2])
+	bucket := filepath.Join(s.cfg.UploadsDir, user.Username, pasteID[:2])
 	if err := os.MkdirAll(bucket, 0755); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "cannot create upload dir")
 		return

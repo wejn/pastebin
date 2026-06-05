@@ -4,7 +4,7 @@ Self-hosted pastebin. Text and files. Multi-user. Go + SQLite, single binary.
 
 ## Overview
 
-pbin stores everything on disk — text pastes become `.txt` files, binary input becomes `.bin` files, other uploads keep their original extension. Files are bucketed into two-level directories (`uploads/ab/abXXXXXX.ext`) to avoid filesystem limits at scale. The SQLite database holds only metadata.
+pbin stores everything on disk — text pastes become `.txt` files, binary input becomes `.bin` files, other uploads keep their original extension. Files are bucketed by owner then by the first two characters of the paste ID (`uploads/alice/ab/abXXXXXX.ext`), keeping any single directory manageable at scale. The SQLite database holds only metadata.
 
 Pastes are private by default. Visibility is per-paste and can be toggled by the owner or an admin. Pastes can also be shared with specific users (read access without making them public).
 
