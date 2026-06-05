@@ -152,6 +152,13 @@ func (s *TokenStore) Revoke(id int64, owner string, isAdmin bool) error {
 	return nil
 }
 
+// SetExpiredAt marks a token as expired one hour in the past. For testing only.
+func (s *TokenStore) SetExpiredAt(value string) error {
+	exp := time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(`UPDATE tokens SET expires_at=? WHERE token=?`, exp, value)
+	return err
+}
+
 // Upsert inserts a token with a specific value if it doesn't already exist.
 // Used to seed config-file tokens into the DB at startup.
 func (s *TokenStore) Upsert(owner string, kind TokenKind, label, value string) error {

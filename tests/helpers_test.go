@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -307,15 +306,19 @@ func (h *harness) assertRedirect(resp *http.Response) {
 	}
 }
 
-// seedExpiredToken inserts an already-expired API token and returns its value.
-func (h *harness) seedExpiredToken(owner string) string {
+// seedExpiredToken inserts an already-expired token directly and returns its value.
+func (h *harness) seedExpiredToken(owner string, kind store.TokenKind) string {
 	h.t.Helper()
-	exp := time.Now().Add(-1 * time.Hour)
-	tok, err := h.ts.Create(owner, store.TokenKindAPI, "expired", &exp)
-	if err != nil {
-		h.t.Fatalf("seed expired token: %v", err)
+	value := fmt.Sprintf("expired-test-token-%s-%s", owner, kind)
+	// Upsert with a known value, then manually set expires_at in the past
+	if err := h.ts.Upsert(owner, kind, "expired", value); err != nil {
+		h.t.Fatalf("upsert expired token: %v", err)
 	}
-	return tok.Value
+	// Set expiry directly via store
+	if err := h.ts.SetExpiredAt(value); err != nil {
+		h.t.Fatalf("set expires_at: %v", err)
+	}
+	return value
 }
 
 func readBody(resp *http.Response) string {

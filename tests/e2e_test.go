@@ -29,23 +29,18 @@ func TestAuth_Login(t *testing.T) {
 		}
 	})
 
-	t.Run("wrong password returns 200 with error", func(t *testing.T) {
+	t.Run("wrong password returns 401", func(t *testing.T) {
 		c := h.client()
 		resp := h.postForm(c, "/admin/login", "username=alice&password=wrong")
 		defer resp.Body.Close()
-		// Login page re-renders with error, status 200
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("status %d, want 200", resp.StatusCode)
-		}
+		h.assertStatus(resp, http.StatusUnauthorized)
 	})
 
-	t.Run("unknown user returns 200 with error", func(t *testing.T) {
+	t.Run("unknown user returns 401", func(t *testing.T) {
 		c := h.client()
 		resp := h.postForm(c, "/admin/login", "username=nobody&password=x")
 		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("status %d, want 200", resp.StatusCode)
-		}
+		h.assertStatus(resp, http.StatusUnauthorized)
 	})
 
 	t.Run("protected endpoint without session redirects to login", func(t *testing.T) {
@@ -135,7 +130,7 @@ func TestPasteCreate_API(t *testing.T) {
 	})
 
 	t.Run("expired token returns 401", func(t *testing.T) {
-		expired := h.seedExpiredToken("alice")
+		expired := h.seedExpiredToken("alice", store.TokenKindAPI)
 		resp, _ := h.createPasteAPI(expired, pasteOpts{body: "expired token"})
 		defer resp.Body.Close()
 		h.assertStatus(resp, http.StatusUnauthorized)
@@ -420,9 +415,8 @@ func TestInbox(t *testing.T) {
 	})
 
 	t.Run("expired inbox token rejected", func(t *testing.T) {
-		exp := time.Now().Add(-1 * time.Hour)
-		tok, _ := h.ts.Create("alice", store.TokenKindInbox, "exp-inbox", &exp)
-		resp, _ := h.createPasteInbox(tok.Value, pasteOpts{body: "expired"})
+		expiredInbox := h.seedExpiredToken("alice", store.TokenKindInbox)
+		resp, _ := h.createPasteInbox(expiredInbox, pasteOpts{body: "expired"})
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
 			t.Error("expired inbox token should be rejected")
@@ -613,12 +607,8 @@ func TestTokens(t *testing.T) {
 	})
 
 	t.Run("create token with expiry", func(t *testing.T) {
-		exp := time.Now().Add(-1 * time.Hour) // already expired
-		tok, err := h.ts.Create("alice", store.TokenKindAPI, "expiring", &exp)
-		if err != nil {
-			t.Fatalf("create: %v", err)
-		}
-		r, _ := h.createPasteAPI(tok.Value, pasteOpts{body: "expired"})
+		expired := h.seedExpiredToken("alice", store.TokenKindAPI)
+		r, _ := h.createPasteAPI(expired, pasteOpts{body: "expired"})
 		defer r.Body.Close()
 		h.assertStatus(r, http.StatusUnauthorized)
 	})
