@@ -36,7 +36,7 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
     <span>{{fmtTime .CreatedAt}} UTC</span>
     {{if .ExpiresAt.Valid}}<span>expires {{.ExpiresAt.String | fmtTime}}</span>{{end}}
     {{if .IsOwner}}
-      {{if .Public}}<a class="badge public" href="/admin/paste/{{.ID}}/share">public</a>{{else}}<a class="badge private" href="/admin/paste/{{.ID}}/share">private</a>{{end}}
+      {{if .Public}}<a id="pub-badge" class="badge public" href="#" onclick="togglePublic('{{.ID}}',false);return false">public</a>{{else}}<a id="pub-badge" class="badge private" href="#" onclick="togglePublic('{{.ID}}',true);return false">private</a>{{end}}
       {{if .SharedWith}}<a class="badge shared" href="/admin/paste/{{.ID}}/share">shared with {{range $i, $u := .SharedWith}}{{if $i}}, {{end}}{{$u}}{{end}}</a>{{end}}
     {{end}}
   </span>
@@ -77,5 +77,18 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
 
 </main>
 <footer>pbin</footer>
+<script>
+async function togglePublic(id, pub) {
+  const fd = new FormData();
+  fd.append("public", pub);
+  const r = await fetch("/admin/paste/"+id, {method:"PUT", body:fd});
+  if (r.ok) {
+    const badge = document.getElementById("pub-badge");
+    badge.textContent = pub ? "public" : "private";
+    badge.className = pub ? "badge public" : "badge private";
+    badge.setAttribute("onclick", "togglePublic('"+id+"',"+!pub+");return false");
+  }
+}
+</script>
 </body>
 </html>

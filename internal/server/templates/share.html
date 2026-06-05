@@ -44,8 +44,7 @@ button.add-btn{background:var(--accent);color:#0f0f0f;border:none;border-radius:
         {{range .Shares}}
         <div class="share-row">
           <span>{{.}}</span>
-          <form method="POST" action="/admin/paste/{{$.Paste.ID}}/share/{{.}}">
-            <input type="hidden" name="_method" value="delete">
+          <form method="POST" action="/admin/paste/{{$.Paste.ID}}/share/{{.}}/revoke">
             <button type="submit" class="revoke-btn">revoke</button>
           </form>
         </div>
