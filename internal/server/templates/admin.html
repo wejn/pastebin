@@ -25,6 +25,7 @@ tr:hover td{background:var(--surface)}
 .toggle.public{color:var(--accent);border-color:var(--accent)}
 .del-btn{background:none;border:1px solid transparent;color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:3px 8px;border-radius:3px}
 .del-btn:hover{border-color:#ff6b6b;color:#ff6b6b}
+.muted-text{font-size:11px;color:var(--muted);padding:3px 8px}
 .share-link{font-size:11px;color:var(--muted);text-decoration:none;padding:3px 8px;border:1px solid transparent;border-radius:3px}
 .share-link:hover{color:var(--accent);border-color:var(--accent)}
 .share-link.shared{color:#7eb8f7}
@@ -52,6 +53,7 @@ tr:hover td{background:var(--surface)}
     </tr></thead>
     <tbody>
     {{range .Pastes}}
+    {{$canManage := or $.User.IsAdmin (eq .Owner $.User.Username)}}
     <tr id="row-{{.ID}}">
       <td><a class="id" href="/p/{{.ID}}" target="_blank">{{.ID}}</a></td>
       <td class="owner">{{if eq .Owner $.User.Username}}—{{else}}{{.Owner}}{{end}}</td>
@@ -61,16 +63,26 @@ tr:hover td{background:var(--surface)}
       <td>{{fmtTime .CreatedAt}}</td>
       <td>{{if .ExpiresAt.Valid}}{{.ExpiresAt.String | fmtTime}}{{else}}—{{end}}</td>
       <td>
+        {{if $canManage}}
         <button class="toggle{{if .Public}} public{{end}}" id="toggle-{{.ID}}"
           onclick="toggle('{{.ID}}',{{if .Public}}false{{else}}true{{end}})">
           {{if .Public}}public{{else}}private{{end}}
         </button>
+        {{else}}
+        <span class="muted-text">{{if .Public}}public{{else}}private{{end}}</span>
+        {{end}}
       </td>
-      <td><a class="share-link{{if gt .ShareCount 0}} shared{{end}}" href="/admin/paste/{{.ID}}/share">share{{if gt .ShareCount 0}} ({{.ShareCount}}){{end}}</a></td>
       <td>
+        {{if $canManage}}
+        <a class="share-link{{if gt .ShareCount 0}} shared{{end}}" href="/admin/paste/{{.ID}}/share">share{{if gt .ShareCount 0}} ({{.ShareCount}}){{end}}</a>
+        {{else}}&nbsp;{{end}}
+      </td>
+      <td>
+        {{if $canManage}}
         <form method="POST" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('delete?')">
           <button type="submit" class="del-btn">del</button>
         </form>
+        {{else}}&nbsp;{{end}}
       </td>
     </tr>
     {{end}}
