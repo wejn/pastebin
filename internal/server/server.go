@@ -606,7 +606,11 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Type", ct)
 
-		if isBinaryType(ct) {
+		looksLikeBinary := isBinaryType(ct)
+		if looksLikeBinary && paste.Filename.Valid {
+			looksLikeBinary = !isTextExtension(paste.Filename.String)
+		}
+		if looksLikeBinary {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
 		} else {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
