@@ -6,45 +6,58 @@
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:"Berkeley Mono","Fira Code",ui-monospace,monospace}
+:root.light{--bg:#f5f5f0;--surface:#ebebeb;--border:#d0d0cc;--text:#1a1a1a;--muted:#888;--accent:#3a7d00}
 body{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;min-height:100vh}
 header{padding:16px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
 .logo{font-family:var(--mono);font-size:14px;color:var(--accent);text-decoration:none}
 .logo:hover{opacity:.8}
+.header-right{display:flex;align-items:center;gap:10px}
 .meta{font-size:12px;color:var(--muted)}
 .meta span+span::before{content:" · "}
+button.theme-toggle{background:none;border:none;cursor:pointer;font-size:14px;color:var(--muted);padding:0}
+button.theme-toggle:hover{color:var(--text)}
 main{max-width:900px;margin:0 auto;padding:32px 24px}
 h1{font-size:15px;font-weight:500;color:var(--muted);margin-bottom:20px;font-family:var(--mono)}
 .actions{margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap}
 a.btn{display:inline-flex;padding:5px 12px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:var(--mono);color:var(--muted);text-decoration:none}
-a.btn:hover{color:var(--text);border-color:#444}
+a.btn:hover{color:var(--text);border-color:#888}
 pre{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word}
 .file-meta{display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:6px;margin-bottom:16px;font-size:12px;color:var(--muted);font-family:var(--mono)}
 .file-meta .file-icon{font-size:18px}
 .file-meta .file-name{color:var(--text)}
 footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted);font-family:var(--mono)}
-.badge{display:inline-block;font-size:10px;font-family:var(--mono);padding:2px 7px;border-radius:3px;border:1px solid;text-decoration:none}
+.badge{display:inline-block;font-size:10px;font-family:var(--mono);padding:2px 7px;border-radius:3px;border:1px solid;text-decoration:none;cursor:pointer}
 .badge.public{color:var(--accent);border-color:var(--accent)}
 .badge.private{color:var(--muted);border-color:var(--border)}
-.badge.shared{color:#7eb8f7;border-color:#7eb8f7}
+.badge.shared{color:#4a90d9;border-color:#4a90d9}
 </style>
+<script>
+(function(){
+  var c = document.cookie.match(/pbin_theme=([^;]+)/);
+  var theme = c ? c[1] : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  if (theme === 'light') document.documentElement.classList.add('light');
+})();
+</script>
 </head>
 <body>
 <header>
   {{if .IsOwner}}<a class="logo" href="/admin">pb</a>{{else}}<span class="logo">pb</span>{{end}}
-  <span class="meta">
-    <span>{{.ID}}</span>
-    <span>{{fmtTime .CreatedAt}} UTC</span>
-    {{if .ExpiresAt.Valid}}<span>expires {{.ExpiresAt.String | fmtTime}}</span>{{end}}
-    {{if .IsOwner}}
-      {{if .Public}}<a id="pub-badge" class="badge public" href="#" onclick="togglePublic('{{.ID}}',false);return false">public</a>{{else}}<a id="pub-badge" class="badge private" href="#" onclick="togglePublic('{{.ID}}',true);return false">private</a>{{end}}
-      {{if .SharedWith}}<a class="badge shared" href="/admin/paste/{{.ID}}/share">shared with {{range $i, $u := .SharedWith}}{{if $i}}, {{end}}{{$u}}{{end}}</a>{{end}}
-    {{end}}
-  </span>
+  <div class="header-right">
+    <span class="meta">
+      <span>{{.ID}}</span>
+      <span>{{fmtTime .CreatedAt}} UTC</span>
+      {{if .ExpiresAt.Valid}}<span>expires {{.ExpiresAt.String | fmtTime}}</span>{{end}}
+      {{if .IsOwner}}
+        {{if .Public}}<a id="pub-badge" class="badge public" href="#" onclick="togglePublic('{{.ID}}',false);return false">public</a>{{else}}<a id="pub-badge" class="badge private" href="#" onclick="togglePublic('{{.ID}}',true);return false">private</a>{{end}}
+        {{if .SharedWith}}<a class="badge shared" href="/admin/paste/{{.ID}}/share">shared with {{range $i, $u := .SharedWith}}{{if $i}}, {{end}}{{$u}}{{end}}</a>{{end}}
+      {{end}}
+    </span>
+    <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">◐</button>
+  </div>
 </header>
 <main>
   {{if .Title.Valid}}<h1>{{.Title.String}}</h1>{{end}}
 
-  {{/* File metadata bar + action buttons */}}
   {{if .FilePath.Valid}}
   <div class="file-meta">
     <span class="file-icon">{{if .ContentType.Valid}}{{fileIcon .ContentType.String}}{{else}}📎{{end}}</span>
@@ -62,12 +75,10 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
   </div>
   {{end}}
 
-  {{/* Body text */}}
   {{if .Body.Valid}}
   <pre>{{.Body.String}}</pre>
   {{end}}
 
-  {{/* Inline file content — text or hex dump (skip if body already shown above) */}}
   {{if and .FilePath.Valid .FileContent.Valid}}
   {{if not .Body.Valid}}
   {{if .IsHexDump}}<div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">hex dump</div>{{end}}
@@ -78,6 +89,11 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
 </main>
 <footer>pbin</footer>
 <script>
+function toggleTheme() {
+  var isLight = document.documentElement.classList.toggle('light');
+  var val = isLight ? 'light' : 'dark';
+  document.cookie = 'pbin_theme=' + val + ';path=/;max-age=31536000;samesite=lax';
+}
 async function togglePublic(id, pub) {
   const fd = new FormData();
   fd.append("public", pub);

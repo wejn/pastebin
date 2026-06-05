@@ -6,6 +6,7 @@
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:ui-monospace,monospace}
+:root.light{--bg:#f5f5f0;--surface:#ebebeb;--border:#d0d0cc;--text:#1a1a1a;--muted:#888;--accent:#3a7d00}
 body{background:var(--bg);color:var(--text);font-family:var(--mono);min-height:100vh}
 header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
 .logo{color:var(--accent);font-size:13px}
@@ -25,12 +26,24 @@ h1 span{color:var(--accent)}
 select{background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:7px 10px;color:var(--text);font-family:var(--mono);font-size:13px;flex:1}
 select:focus{outline:none;border-color:var(--accent)}
 button.add-btn{background:var(--accent);color:#0f0f0f;border:none;border-radius:4px;padding:7px 16px;font-family:var(--mono);font-size:13px;font-weight:600;cursor:pointer}
+button.theme-toggle{background:none;border:none;cursor:pointer;font-size:14px;color:var(--muted)}
+button.theme-toggle:hover{color:var(--text)}
 </style>
+<script>
+(function(){
+  var c = document.cookie.match(/pbin_theme=([^;]+)/);
+  var theme = c ? c[1] : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  if (theme === 'light') document.documentElement.classList.add('light');
+})();
+</script>
 </head>
 <body>
 <header>
   <span class="logo">pb / share</span>
-  <a class="back" href="/admin">&larr; back</a>
+  <div style="display:flex;align-items:center;gap:16px">
+    <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">◐</button>
+    <a class="back" href="/admin">&larr; back</a>
+  </div>
 </header>
 <main>
   <h1>sharing <span>{{.Paste.ID}}</span>{{if .Paste.Title.Valid}} &mdash; {{.Paste.Title.String}}{{end}}</h1>
@@ -67,5 +80,11 @@ button.add-btn{background:var(--accent);color:#0f0f0f;border:none;border-radius:
   </div>
   {{end}}
 </main>
+<script>
+function toggleTheme() {
+  var isLight = document.documentElement.classList.toggle('light');
+  document.cookie = 'pbin_theme=' + (isLight ? 'light' : 'dark') + ';path=/;max-age=31536000;samesite=lax';
+}
+</script>
 </body>
 </html>
