@@ -216,8 +216,9 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 	base := `
 		SELECT p.id, p.owner, p.title, p.filename, p.content_type, p.file_size,
 		       p.public, p.expires_at, p.created_at,
-		       (SELECT COUNT(*) FROM paste_shares WHERE paste_id = p.id) AS share_count
-		FROM pastes p`
+		       (SELECT COUNT(*) FROM paste_shares WHERE paste_id = p.id) AS share_count,
+		       t.kind, t.label
+		FROM pastes p LEFT JOIN tokens t ON t.id = p.source_token_id`
 	var rows *sql.Rows
 	var err error
 	switch {
@@ -354,10 +355,13 @@ func (s *Store) getByID(id string) (*Paste, error) {
 	var p Paste
 	var pub int
 	err := s.db.QueryRow(`
-		SELECT id, owner, title, body, filename, content_type, file_path, file_size, public, expires_at, created_at
-		FROM pastes WHERE id=?`, id).
+		SELECT p.id, p.owner, p.title, p.body, p.filename, p.content_type, p.file_path,
+		       p.file_size, p.public, p.expires_at, p.created_at, t.kind, t.label
+		FROM pastes p LEFT JOIN tokens t ON t.id = p.source_token_id
+		WHERE p.id=?`, id).
 		Scan(&p.ID, &p.Owner, &p.Title, &p.Body, &p.Filename, &p.ContentType,
-			&p.FilePath, &p.FileSize, &pub, &p.ExpiresAt, &p.CreatedAt)
+			&p.FilePath, &p.FileSize, &pub, &p.ExpiresAt, &p.CreatedAt,
+			&p.SourceTokenKind, &p.SourceTokenLabel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

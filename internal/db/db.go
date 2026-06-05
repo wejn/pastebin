@@ -73,7 +73,7 @@ func migrate(d *sql.DB) error {
 
 	// Additive migrations — safe to run repeatedly (ALTER TABLE ignores duplicate column error).
 	for _, stmt := range []string{
-		`ALTER TABLE pastes ADD COLUMN source_token_id INTEGER`,
+		`ALTER TABLE pastes ADD COLUMN source_token_id INTEGER REFERENCES tokens(id) ON DELETE SET NULL`,
 	} {
 		if _, err := d.Exec(stmt); err != nil {
 			if !isDuplicateColumn(err) {
