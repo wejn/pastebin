@@ -25,12 +25,13 @@ type Server struct {
 	cfg    *config.Config
 	store  *store.Store
 	tokens *store.TokenStore
+	users  *store.UserStore
 	mux    *http.ServeMux
 	tmpls  *template.Template
 }
 
-func New(cfg *config.Config, st *store.Store, ts *store.TokenStore) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, tokens: ts, mux: http.NewServeMux()}
+func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.UserStore) (*Server, error) {
+	s := &Server{cfg: cfg, store: st, tokens: ts, users: us, mux: http.NewServeMux()}
 
 	tmpls, err := template.New("").Funcs(template.FuncMap{
 		"fmtTime": func(s string) string {
@@ -116,6 +117,10 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore) (*Server, er
 	s.mux.HandleFunc("GET /admin/tokens", s.adminTokensPage)
 	s.mux.HandleFunc("POST /admin/tokens", s.adminTokenCreate)
 	s.mux.HandleFunc("POST /admin/tokens/{id}/revoke", s.adminTokenRevoke)
+	s.mux.HandleFunc("GET /admin/users", s.adminUsersPage)
+	s.mux.HandleFunc("POST /admin/users/{username}/password", s.adminUserSetPassword)
+	s.mux.HandleFunc("POST /admin/users/{username}/toggle-admin", s.adminUserToggleAdmin)
+	s.mux.HandleFunc("POST /admin/users/{username}/disable", s.adminUserDisable)
 
 	return s, nil
 }
@@ -130,12 +135,12 @@ func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	}
 }
 
-// resolveUser returns the authenticated user from either a session cookie or
 // resolveUser returns the authenticated user from a Bearer token or session cookie.
+// Always reads from DB so password/admin changes take effect immediately.
 func (s *Server) resolveUser(r *http.Request) *config.User {
 	if raw := auth.ExtractBearer(r); raw != "" {
 		if tok, err := s.tokens.Lookup(raw); err == nil && tok.Kind == store.TokenKindAPI {
-			if u, ok := s.cfg.UsersByName[tok.Owner]; ok {
+			if u, err := s.users.Get(tok.Owner); err == nil && u.PasswordHash != "" {
 				return u
 			}
 		}
@@ -144,8 +149,8 @@ func (s *Server) resolveUser(r *http.Request) *config.User {
 	if sess == nil {
 		return nil
 	}
-	u, ok := s.cfg.UsersByName[sess.Username]
-	if !ok {
+	u, err := s.users.Get(sess.Username)
+	if err != nil || u.PasswordHash == "" {
 		return nil
 	}
 	return u
@@ -433,7 +438,7 @@ func (s *Server) apiShareAdd(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "username required")
 		return
 	}
-	if _, ok := s.cfg.UsersByName[grantee]; !ok {
+	if u, err := s.users.Get(grantee); err != nil || u.PasswordHash == "" {
 		jsonErr(w, http.StatusBadRequest, "unknown user")
 		return
 	}
@@ -670,14 +675,17 @@ func (s *Server) adminLoginPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
-	user, ok := s.cfg.UsersByName[r.FormValue("username")]
-	if !ok || !user.CheckPassword(r.FormValue("password")) {
+	username := r.FormValue("username")
+	password := r.FormValue("password")
+
+	u, err := s.users.Get(username)
+	if err != nil || u.PasswordHash == "" || !u.CheckPassword(password) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		s.render(w, "login.html", map[string]string{"Error": "invalid credentials"})
 		return
 	}
-	auth.SetSession(w, user, s.cfg.SecretKey)
+	auth.SetSession(w, u, s.cfg.SecretKey)
 	http.Redirect(w, r, "/admin", http.StatusFound)
 }
 
@@ -805,9 +813,11 @@ func (s *Server) adminSharePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var candidates []string
-	for _, u := range s.cfg.Users {
-		if u.Username != p.Owner {
-			candidates = append(candidates, u.Username)
+	if allUsers, err := s.users.List(); err == nil {
+		for _, u := range allUsers {
+			if u.Username != p.Owner && !u.Disabled {
+				candidates = append(candidates, u.Username)
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -830,7 +840,7 @@ func (s *Server) adminShareAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "username required", http.StatusBadRequest)
 		return
 	}
-	if _, ok := s.cfg.UsersByName[grantee]; !ok {
+	if u, err := s.users.Get(grantee); err != nil || u.PasswordHash == "" {
 		http.Error(w, "unknown user", http.StatusBadRequest)
 		return
 	}
@@ -875,10 +885,11 @@ func (s *Server) adminTokensPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	dbUsers, _ := s.users.List()
 	s.render(w, "tokens.html", map[string]interface{}{
 		"User":    user,
 		"Tokens":  tokens,
-		"Users":   s.cfg.Users,
+		"Users":   dbUsers,
 		"BaseURL": s.baseURL(r),
 	})
 }
@@ -898,7 +909,7 @@ func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if _, ok := s.cfg.UsersByName[owner]; !ok {
+	if u, err := s.users.Get(owner); err != nil || u.PasswordHash == "" {
 		http.Error(w, "unknown user", http.StatusBadRequest)
 		return
 	}
@@ -942,6 +953,153 @@ func (s *Server) adminTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/tokens", http.StatusFound)
 }
 
+// ---- User management -------------------------------------------------------
+
+func (s *Server) adminUsersPage(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	if !user.IsAdmin {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	users, err := s.users.List()
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.render(w, "users.html", map[string]interface{}{
+		"User":  user,
+		"Users": users,
+	})
+}
+
+func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	r.ParseForm()
+	target := r.PathValue("username")
+
+	// Non-admins can only change their own password
+	if !user.IsAdmin && target != user.Username {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	// Non-admins must provide current password
+	if !user.IsAdmin {
+		current := r.FormValue("current_password")
+		if !user.CheckPassword(current) {
+			s.renderUsersOrProfile(w, r, user, target, "current password is incorrect")
+			return
+		}
+	}
+
+	newPw := r.FormValue("new_password")
+	if len(newPw) < 8 {
+		s.renderUsersOrProfile(w, r, user, target, "password must be at least 8 characters")
+		return
+	}
+	if newPw != r.FormValue("confirm_password") {
+		s.renderUsersOrProfile(w, r, user, target, "passwords do not match")
+		return
+	}
+
+	hash, err := store.HashPassword(newPw)
+	if err != nil {
+		http.Error(w, "hash error", http.StatusInternalServerError)
+		return
+	}
+	if err := s.users.SetPassword(target, hash); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// If user changed their own password, redirect to login to re-authenticate
+	if target == user.Username {
+		auth.ClearSession(w)
+		http.Redirect(w, r, "/admin/login", http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, "/admin/users", http.StatusFound)
+}
+
+func (s *Server) adminUserToggleAdmin(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	if !user.IsAdmin {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	target := r.PathValue("username")
+	if target == user.Username {
+		http.Error(w, "cannot change your own admin flag", http.StatusBadRequest)
+		return
+	}
+	r.ParseForm()
+	isAdmin := truthy(r.FormValue("admin"))
+	if err := s.users.SetAdmin(target, isAdmin); err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	http.Redirect(w, r, "/admin/users", http.StatusFound)
+}
+
+func (s *Server) adminUserDisable(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	if !user.IsAdmin {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	target := r.PathValue("username")
+	if target == user.Username {
+		http.Error(w, "cannot disable yourself", http.StatusBadRequest)
+		return
+	}
+	paths, err := s.users.Disable(target)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	for _, p := range paths {
+		os.Remove(p)
+	}
+	http.Redirect(w, r, "/admin/users", http.StatusFound)
+}
+
+// renderUsersOrProfile re-renders the appropriate page with an error message.
+func (s *Server) renderUsersOrProfile(w http.ResponseWriter, r *http.Request, user *config.User, target, errMsg string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	if user.IsAdmin {
+		users, _ := s.users.List()
+		s.render(w, "users.html", map[string]interface{}{
+			"User":        user,
+			"Users":       users,
+			"Error":       errMsg,
+			"ErrorTarget": target,
+		})
+	} else {
+		userTokens, _ := s.tokens.ListByOwner(user.Username)
+		dbUsers, _ := s.users.List()
+		s.render(w, "tokens.html", map[string]interface{}{
+			"User":   user,
+			"Tokens": userTokens,
+			"Users":  dbUsers,
+			"Error":  errMsg,
+		})
+	}
+}
+
 // ---- Auth helpers ----------------------------------------------------------
 
 func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.User {
@@ -950,8 +1108,10 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.
 		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
-	u, ok := s.cfg.UsersByName[sess.Username]
-	if !ok {
+	u, err := s.users.Get(sess.Username)
+	if err != nil || u.PasswordHash == "" {
+		// User not found or disabled
+		auth.ClearSession(w)
 		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}

@@ -48,6 +48,11 @@ tr:hover td{background:var(--surface)}
 .inbox-link:hover{color:var(--text)}
 .copied{font-size:11px;color:var(--accent);margin-left:8px;opacity:0;transition:opacity .3s}
 .copied.show{opacity:1}
+.section-title{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.pw-form{display:flex;flex-direction:column;gap:8px;max-width:320px}
+.pw-form input{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:12px;padding:7px 10px}
+.pw-form input:focus{outline:none;border-color:var(--accent)}
+.form-error{font-size:12px;color:#f06060;margin-bottom:8px}
 </style>
 <script>
 (function(){
@@ -62,6 +67,7 @@ tr:hover td{background:var(--surface)}
   <span class="logo">pb / tokens</span>
   <div class="hright">
     <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">◐</button>
+    {{if .User.IsAdmin}}<a class="back" href="/admin/users">users</a>{{end}}
     <a class="back" href="/admin">&larr; back</a>
   </div>
 </header>
@@ -125,6 +131,15 @@ tr:hover td{background:var(--surface)}
   {{else}}
   <div class="empty">no tokens yet</div>
   {{end}}
+
+  <div class="section-title" style="margin-top:32px;margin-bottom:12px">change password</div>
+  {{if .Error}}<div class="form-error">{{.Error}}</div>{{end}}
+  <form method="POST" action="/admin/users/{{.User.Username}}/password" class="pw-form">
+    <input type="password" name="current_password" placeholder="current password" required autocomplete="current-password">
+    <input type="password" name="new_password" placeholder="new password (min 8 chars)" required autocomplete="new-password">
+    <input type="password" name="confirm_password" placeholder="confirm new password" required autocomplete="new-password">
+    <button type="submit" class="create-btn">change password</button>
+  </form>
 </main>
 <script>
 function copyToken(val, el) {

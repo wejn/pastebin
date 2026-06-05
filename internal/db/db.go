@@ -58,6 +58,13 @@ func migrate(d *sql.DB) error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_tokens_owner ON tokens (owner);
 		CREATE INDEX IF NOT EXISTS idx_tokens_token ON tokens (token);
+
+		CREATE TABLE IF NOT EXISTS users (
+			username      TEXT PRIMARY KEY,
+			password_hash TEXT,
+			admin         INTEGER NOT NULL DEFAULT 0,
+			created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+		);
 	`)
 	return err
 }

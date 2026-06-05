@@ -52,6 +52,14 @@ func main() {
 
 	st := store.New(database)
 	ts := store.NewTokenStore(database)
+	us := store.NewUserStore(database)
+
+	// Seed users from config (INSERT OR IGNORE — won't overwrite DB state)
+	for _, u := range cfg.Users {
+		if err := us.Upsert(u.Username, u.PasswordHash, u.IsAdmin); err != nil {
+			log.Fatalf("seed user %s: %v", u.Username, err)
+		}
+	}
 
 	// Seed config-file tokens into the DB (INSERT OR IGNORE — won't overwrite).
 	for _, u := range cfg.Users {
@@ -67,7 +75,7 @@ func main() {
 		}
 	}
 
-	srv, err := server.New(cfg, st, ts)
+	srv, err := server.New(cfg, st, ts, us)
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}

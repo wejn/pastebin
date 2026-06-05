@@ -79,6 +79,7 @@ tr.row-expired td{opacity:.55}
   <div class="hright">
     <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">◐</button>
     <a class="nav-link" href="/admin/tokens">tokens</a>
+    {{if .User.IsAdmin}}<a class="nav-link" href="/admin/users">users</a>{{end}}
     <span class="username">{{.User.Username}}{{if .User.IsAdmin}} <span style="color:var(--accent)">(admin)</span>{{end}}</span>
     <form method="POST" action="/admin/logout" style="display:inline">
       <button type="submit" class="logout">logout</button>
