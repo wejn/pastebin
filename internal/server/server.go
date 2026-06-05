@@ -152,6 +152,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	body := r.FormValue("body")
+	pasteID := newID()
 	var filePath, filename, contentType string
 	var fileSize int64
 
@@ -163,13 +164,12 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ext := filepath.Ext(mh.Filename)
-		fileID := newID()
-		bucket := filepath.Join(s.cfg.UploadsDir, fileID[:2])
+		bucket := filepath.Join(s.cfg.UploadsDir, pasteID[:2])
 		if err := os.MkdirAll(bucket, 0755); err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot create upload dir")
 			return
 		}
-		dest := filepath.Join(bucket, fileID+ext)
+		dest := filepath.Join(bucket, pasteID+ext)
 		f, err := os.Create(dest)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
@@ -201,7 +201,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := store.CreateParams{
-		ID:          newID(),
+		ID:          pasteID,
 		Owner:       user.Username,
 		Title:       strings.TrimSpace(r.FormValue("title")),
 		Body:        body,
