@@ -533,8 +533,8 @@ async function bulkShare() {
   let ok = 0, fail = 0;
   for (const row of rows) {
     const id = row.dataset.id;
-    const fd = new FormData(); fd.append('username', user);
-    const r = await fetch('/api/paste/'+id+'/share', {method:'POST', headers: API_TOKEN ? {'Authorization':'Bearer '+API_TOKEN} : {}, body:fd});
+    const body = 'username=' + encodeURIComponent(user);
+    const r = await fetch('/admin/paste/'+id+'/share', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
     if (r.ok) { ok++; } else { fail++; }
   }
   setProgress(ok + ' shared with ' + user + (fail ? ', ' + fail + ' failed' : ''), fail > 0);
