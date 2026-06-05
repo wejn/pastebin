@@ -122,7 +122,6 @@ tr:hover td{background:var(--surface)}
   <table class="desktop-table">
     <thead><tr>
       <th>username</th>
-      <th>status</th>
       <th>created</th>
       <th>set password</th>
       <th>actions</th>
@@ -133,10 +132,9 @@ tr:hover td{background:var(--surface)}
     <tr>
       <td>
         {{.Username}}
-        {{if .IsAdmin}}<span class="badge admin">admin</span>{{end}}
-        {{if .Disabled}}<span class="badge disabled">disabled</span>{{end}}
+        {{if .IsAdmin}}<span class="badge admin" title="admin"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>{{end}}
+        {{if .Disabled}}<span class="badge disabled" title="disabled"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg></span>{{end}}
       </td>
-      <td>{{if .Disabled}}disabled{{else}}active{{end}}</td>
       <td>{{fmtTime .CreatedAt}}</td>
       <td>
         {{if and (eq .Username $.ErrorTarget) $.Error}}
@@ -152,11 +150,11 @@ tr:hover td{background:var(--surface)}
       </td>
       <td class="actions">
         {{if not $isSelf}}
+        {{if not .Disabled}}
         <form method="POST" action="/admin/users/{{.Username}}/toggle-admin" style="display:inline">
           <input type="hidden" name="admin" value="{{if .IsAdmin}}false{{else}}true{{end}}">
-          <button type="submit" class="toggle-admin">{{if .IsAdmin}}remove admin{{else}}make admin{{end}}</button>
+          <button type="submit" class="toggle-admin">{{if .IsAdmin}}<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 00.31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73L4 5v7a11.64 11.64 0 005.33 9.54"/><line x1="1" y1="1" x2="23" y2="23"/></svg> remove admin{{else}}<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> make admin{{end}}</button>
         </form>
-        {{if not .Disabled}}
         <form method="POST" action="/admin/users/{{.Username}}/disable" onsubmit="return confirm('disable + wipe all data for {{.Username}}?')">
           <button type="submit" class="disable-btn"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" y1="8" x2="23" y2="14"/><line x1="23" y1="8" x2="17" y2="14"/></svg> disable + wipe</button>
         </form>
@@ -178,8 +176,8 @@ tr:hover td{background:var(--surface)}
     <div class="user-card-top">
       <div class="user-card-name">
         <span>{{.Username}}</span>
-        {{if .IsAdmin}}<span class="badge admin">admin</span>{{end}}
-        {{if .Disabled}}<span class="badge disabled">disabled</span>{{end}}
+        {{if .IsAdmin}}<span class="badge admin" title="admin"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>{{end}}
+        {{if .Disabled}}<span class="badge disabled" title="disabled"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg></span>{{end}}
         {{if $isSelf}}<span style="font-size:11px;color:var(--muted)">(you)</span>{{end}}
       </div>
       <span class="user-card-meta">{{fmtTime .CreatedAt}}</span>
