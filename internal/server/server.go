@@ -123,6 +123,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	s.mux.HandleFunc("POST /admin/users/{username}/password", s.adminUserSetPassword)
 	s.mux.HandleFunc("POST /admin/users/{username}/toggle-admin", s.adminUserToggleAdmin)
 	s.mux.HandleFunc("POST /admin/users/{username}/disable", s.adminUserDisable)
+	s.mux.HandleFunc("GET /static/{file}", s.serveStatic)
 
 	return s, nil
 }
@@ -135,6 +136,25 @@ func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	if err := s.tmpls.ExecuteTemplate(w, name, data); err != nil {
 		log.Printf("template %s error: %v", name, err)
 	}
+}
+
+func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
+	file := r.PathValue("file")
+	data, err := staticFS.ReadFile("static/" + file)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case strings.HasSuffix(file, ".js"):
+		w.Header().Set("Content-Type", "application/javascript")
+	case strings.HasSuffix(file, ".css"):
+		w.Header().Set("Content-Type", "text/css")
+	default:
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Write(data)
 }
 
 // resolveUser returns the authenticated user from a Bearer token or session cookie.
@@ -703,22 +723,62 @@ func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/login", http.StatusFound)
 }
 
+const loadAllLimit = 500
+
 func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	user := s.requireSession(w, r)
 	if user == nil {
 		return
 	}
+	owner := ""
+	sharedWith := ""
+	if !user.IsAdmin {
+		sharedWith = user.Username
+	}
+
+	userTokens, _ := s.tokens.ListByOwner(user.Username)
+	apiToken := ""
+	for _, t := range userTokens {
+		if t.Kind == store.TokenKindAPI && !t.IsExpired() {
+			apiToken = t.Value
+			break
+		}
+	}
+	allUsers, _ := s.users.List()
+
+	// ?all=1 loads up to loadAllLimit pastes for bulk ops (desktop only)
+	if r.URL.Query().Get("all") == "1" {
+		pastes, err := s.store.List(store.ListParams{Owner: owner, SharedWith: sharedWith, Limit: loadAllLimit + 1})
+		if err != nil {
+			http.Error(w, "db error: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		capped := len(pastes) > loadAllLimit
+		if capped {
+			pastes = pastes[:loadAllLimit]
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		s.render(w, "admin.html", map[string]interface{}{
+			"User":     user,
+			"Pastes":   pastes,
+			"Page":     1,
+			"HasMore":  false,
+			"AllMode":  true,
+			"Capped":   capped,
+			"Tokens":   userTokens,
+			"APIToken": apiToken,
+			"BaseURL":  s.baseURL(r),
+			"Users":    allUsers,
+		})
+		return
+	}
+
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	if page < 1 {
 		page = 1
 	}
 	limit := 50
 	offset := (page - 1) * limit
-	owner := ""
-	sharedWith := ""
-	if !user.IsAdmin {
-		sharedWith = user.Username
-	}
 	pastes, err := s.store.List(store.ListParams{Owner: owner, SharedWith: sharedWith, Limit: limit + 1, Offset: offset})
 	if err != nil {
 		log.Printf("adminIndex List error: %v", err)
@@ -729,24 +789,18 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	if hasMore {
 		pastes = pastes[:limit]
 	}
-	userTokens, _ := s.tokens.ListByOwner(user.Username)
-	// Find first api token for the upload form JS
-	apiToken := ""
-	for _, t := range userTokens {
-		if t.Kind == store.TokenKindAPI && !t.IsExpired() {
-			apiToken = t.Value
-			break
-		}
-	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "admin.html", map[string]interface{}{
 		"User":     user,
 		"Pastes":   pastes,
 		"Page":     page,
 		"HasMore":  hasMore,
+		"AllMode":  false,
+		"Capped":   false,
 		"Tokens":   userTokens,
 		"APIToken": apiToken,
 		"BaseURL":  s.baseURL(r),
+		"Users":    allUsers,
 	})
 }
 
