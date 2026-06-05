@@ -353,13 +353,24 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 
 	// Text body takes priority
 	if paste.Body.Valid && paste.Body.String != "" {
-		name := paste.ID + ".txt"
-		if paste.Title.Valid && paste.Title.String != "" {
-			name = paste.Title.String + ".txt"
+		data := []byte(paste.Body.String)
+		if isPrintableText(paste.Body.String) {
+			name := paste.ID + ".txt"
+			if paste.Title.Valid && paste.Title.String != "" {
+				name = paste.Title.String + ".txt"
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
+		} else {
+			name := paste.ID + ".bin"
+			if paste.Title.Valid && paste.Title.String != "" {
+				name = paste.Title.String + ".bin"
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
-		w.Write([]byte(paste.Body.String))
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Write(data)
 		return
 	}
 
