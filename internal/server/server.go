@@ -477,7 +477,7 @@ func (s *Server) adminUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	r.ParseForm()
+	r.ParseMultipartForm(1024)
 	if err := s.store.SetPublic(id, user.Username, truthy(r.FormValue("public")), user.IsAdmin); err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
 		return
