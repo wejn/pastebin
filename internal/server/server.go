@@ -70,6 +70,13 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		},
 		"add1": func(n int) int { return n + 1 },
 		"sub1": func(n int) int { return n - 1 },
+		"pageRange": func(n int) []int {
+			pages := make([]int, n)
+			for i := range pages {
+				pages[i] = i + 1
+			}
+			return pages
+		},
 		"not":  func(b bool) bool { return !b },
 		"or":   func(a, b bool) bool { return a || b },
 		"isExpired": func(t store.Token) bool { return t.IsExpired() },
@@ -758,16 +765,17 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		s.render(w, "admin.html", map[string]interface{}{
-			"User":     user,
-			"Pastes":   pastes,
-			"Page":     1,
-			"HasMore":  false,
-			"AllMode":  true,
-			"Capped":   capped,
-			"Tokens":   userTokens,
-			"APIToken": apiToken,
-			"BaseURL":  s.baseURL(r),
-			"Users":    allUsers,
+			"User":       user,
+			"Pastes":     pastes,
+			"Page":       1,
+			"HasMore":    false,
+			"TotalPages": 1,
+			"AllMode":    true,
+			"Capped":     capped,
+			"Tokens":     userTokens,
+			"APIToken":   apiToken,
+			"BaseURL":    s.baseURL(r),
+			"Users":      allUsers,
 		})
 		return
 	}
@@ -788,18 +796,24 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	if hasMore {
 		pastes = pastes[:limit]
 	}
+	total, _ := s.store.Count(owner, sharedWith)
+	totalPages := (total + limit - 1) / limit
+	if totalPages < 1 {
+		totalPages = 1
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "admin.html", map[string]interface{}{
-		"User":     user,
-		"Pastes":   pastes,
-		"Page":     page,
-		"HasMore":  hasMore,
-		"AllMode":  false,
-		"Capped":   false,
-		"Tokens":   userTokens,
-		"APIToken": apiToken,
-		"BaseURL":  s.baseURL(r),
-		"Users":    allUsers,
+		"User":       user,
+		"Pastes":     pastes,
+		"Page":       page,
+		"HasMore":    hasMore,
+		"TotalPages": totalPages,
+		"AllMode":    false,
+		"Capped":     false,
+		"Tokens":     userTokens,
+		"APIToken":   apiToken,
+		"BaseURL":    s.baseURL(r),
+		"Users":      allUsers,
 	})
 }
 

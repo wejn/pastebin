@@ -399,12 +399,15 @@ func boolToInt(b bool) int {
 }
 
 // CountByOwner returns total paste count for an owner (or all if empty).
-func (s *Store) Count(owner string) (int, error) {
+func (s *Store) Count(owner, sharedWith string) (int, error) {
 	var n int
 	var err error
-	if owner == "" {
+	switch {
+	case owner == "" && sharedWith == "":
 		err = s.db.QueryRow(`SELECT COUNT(*) FROM pastes`).Scan(&n)
-	} else {
+	case sharedWith != "":
+		err = s.db.QueryRow(`SELECT COUNT(*) FROM pastes WHERE owner=? OR id IN (SELECT paste_id FROM paste_shares WHERE username=?)`, sharedWith, sharedWith).Scan(&n)
+	default:
 		err = s.db.QueryRow(`SELECT COUNT(*) FROM pastes WHERE owner=?`, owner).Scan(&n)
 	}
 	return n, err
