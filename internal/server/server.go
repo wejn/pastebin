@@ -163,7 +163,13 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ext := filepath.Ext(mh.Filename)
-		dest := filepath.Join(s.cfg.UploadsDir, newID()+ext)
+		fileID := newID()
+		bucket := filepath.Join(s.cfg.UploadsDir, fileID[:2])
+		if err := os.MkdirAll(bucket, 0755); err != nil {
+			jsonErr(w, http.StatusInternalServerError, "cannot create upload dir")
+			return
+		}
+		dest := filepath.Join(bucket, fileID+ext)
 		f, err := os.Create(dest)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
