@@ -550,7 +550,7 @@ async function bulkShare() {
     const r = await fetch('/api/paste/'+id+'/share', {method:'POST', headers, body:'username='+encodeURIComponent(user)});
     if (r.ok) { ok++; updateShareLink(id, 1); }
     else { fail++; }
-    setProgress('sharing… '+ok+'/'+(ok+fail));
+    setProgress('sharing… '+(ok+fail)+'/'+rows.length);
   }
   setProgress(ok + ' shared with ' + user + (fail ? ', ' + fail + ' failed' : ''), fail > 0);
   if (!API_TOKEN && ok > 0) location.reload();
@@ -572,7 +572,7 @@ async function bulkUnshare() {
     const r = await fetch('/api/paste/'+id+'/share/'+encodeURIComponent(user), {method:'DELETE', headers});
     if (r.ok) { ok++; updateShareLink(id, -1); }
     else { fail++; }
-    setProgress('unsharing… '+ok+'/'+(ok+fail));
+    setProgress('unsharing… '+(ok+fail)+'/'+rows.length);
   }
   setProgress(ok + ' unshared from ' + user + (fail ? ', ' + fail + ' failed' : ''), fail > 0);
   if (!API_TOKEN && ok > 0) location.reload();
