@@ -57,18 +57,13 @@ func GetSession(r *http.Request, secretKey string) *Session {
 	return s
 }
 
-// BearerUser extracts a user from Authorization: Bearer <token> header.
-func BearerUser(r *http.Request, cfg *config.Config) *config.User {
+// ExtractBearer returns the raw Bearer token from the request, or "".
+func ExtractBearer(r *http.Request) string {
 	h := r.Header.Get("Authorization")
 	if !strings.HasPrefix(h, "Bearer ") {
-		return nil
+		return ""
 	}
-	token := strings.TrimPrefix(h, "Bearer ")
-	u, ok := cfg.UsersByToken[token]
-	if !ok {
-		return nil
-	}
-	return u
+	return strings.TrimPrefix(h, "Bearer ")
 }
 
 func sign(s Session, key string) string {

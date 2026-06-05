@@ -46,6 +46,18 @@ func migrate(d *sql.DB) error {
 			PRIMARY KEY (paste_id, username)
 		);
 		CREATE INDEX IF NOT EXISTS idx_shares_username ON paste_shares (username);
+
+		CREATE TABLE IF NOT EXISTS tokens (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			owner      TEXT NOT NULL,
+			token      TEXT NOT NULL UNIQUE,
+			kind       TEXT NOT NULL CHECK(kind IN ('api','inbox')),
+			label      TEXT,
+			expires_at TEXT,
+			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+		);
+		CREATE INDEX IF NOT EXISTS idx_tokens_owner ON tokens (owner);
+		CREATE INDEX IF NOT EXISTS idx_tokens_token ON tokens (token);
 	`)
 	return err
 }

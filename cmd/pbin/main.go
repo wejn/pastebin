@@ -50,8 +50,23 @@ func main() {
 	defer database.Close()
 
 	st := store.New(database)
+	ts := store.NewTokenStore(database)
 
-	srv, err := server.New(cfg, st)
+	// Seed config-file tokens into the DB (INSERT OR IGNORE — won't overwrite).
+	for _, u := range cfg.Users {
+		if u.Token != "" {
+			if err := ts.Upsert(u.Username, store.TokenKindAPI, "config", u.Token); err != nil {
+				log.Fatalf("seed api token for %s: %v", u.Username, err)
+			}
+		}
+		if u.InboxToken != "" {
+			if err := ts.Upsert(u.Username, store.TokenKindInbox, "config", u.InboxToken); err != nil {
+				log.Fatalf("seed inbox token for %s: %v", u.Username, err)
+			}
+		}
+	}
+
+	srv, err := server.New(cfg, st, ts)
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}

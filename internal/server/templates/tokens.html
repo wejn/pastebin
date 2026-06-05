@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>pbin tokens</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:ui-monospace,monospace}
+:root.light{--bg:#f5f5f0;--surface:#ebebeb;--border:#d0d0cc;--text:#1a1a1a;--muted:#888;--accent:#3a7d00}
+body{background:var(--bg);color:var(--text);font-family:var(--mono);min-height:100vh}
+header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+.logo{color:var(--accent);font-size:13px}
+.hright{display:flex;align-items:center;gap:16px;font-size:12px;color:var(--muted)}
+a.back{color:var(--muted);text-decoration:none}
+a.back:hover{color:var(--text)}
+button.theme-toggle{background:none;border:none;cursor:pointer;font-family:inherit;font-size:14px;color:var(--muted)}
+button.theme-toggle:hover{color:var(--text)}
+main{max-width:900px;margin:0 auto;padding:24px;display:flex;flex-direction:column;gap:28px}
+
+/* Create form */
+.create-form{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.create-form h2{font-size:12px;font-weight:400;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.form-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.create-form input[type=text],.create-form input[type=date],.create-form select{
+  background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);
+  font-family:var(--mono);font-size:12px;padding:6px 10px}
+.create-form input[type=text]{flex:1;min-width:120px}
+.create-form input[type=date]{min-width:140px}
+.create-form select{min-width:100px}
+.create-form input:focus,.create-form select:focus{outline:none;border-color:var(--accent)}
+.create-btn{background:var(--accent);color:#0f0f0f;border:none;border-radius:4px;padding:6px 16px;font-family:var(--mono);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+
+/* Token table */
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;padding:8px 12px;color:var(--muted);border-bottom:1px solid var(--border);font-weight:400}
+td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
+tr:hover td{background:var(--surface)}
+.token-val{font-family:var(--mono);color:var(--accent);cursor:pointer;user-select:all}
+.token-val:hover{text-decoration:underline}
+.kind-badge{font-size:10px;padding:2px 7px;border-radius:3px;border:1px solid}
+.kind-badge.api{color:var(--accent);border-color:var(--accent)}
+.kind-badge.inbox{color:#4a90d9;border-color:#4a90d9}
+.expired{color:var(--muted);text-decoration:line-through}
+.revoke-btn{background:none;border:1px solid transparent;color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:3px 8px;border-radius:3px}
+.revoke-btn:hover{border-color:#f06060;color:#f06060}
+.empty{font-size:12px;color:var(--muted);padding:12px 0}
+.inbox-link{color:var(--muted);text-decoration:none;font-size:11px}
+.inbox-link:hover{color:var(--text)}
+.copied{font-size:11px;color:var(--accent);margin-left:8px;opacity:0;transition:opacity .3s}
+.copied.show{opacity:1}
+</style>
+<script>
+(function(){
+  var c = document.cookie.match(/pbin_theme=([^;]+)/);
+  var theme = c ? c[1] : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  if (theme === 'light') document.documentElement.classList.add('light');
+})();
+</script>
+</head>
+<body>
+<header>
+  <span class="logo">pb / tokens</span>
+  <div class="hright">
+    <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">◐</button>
+    <a class="back" href="/admin">&larr; back</a>
+  </div>
+</header>
+<main>
+  <div class="create-form">
+    <h2>new token</h2>
+    <form method="POST" action="/admin/tokens">
+      <div class="form-row">
+        {{if .User.IsAdmin}}
+        <select name="owner">
+          {{range .Users}}<option value="{{.Username}}">{{.Username}}</option>{{end}}
+        </select>
+        {{end}}
+        <select name="kind">
+          <option value="api">api (full access)</option>
+          <option value="inbox">inbox (write-only)</option>
+        </select>
+        <input type="text" name="label" placeholder="label (optional)">
+        <input type="date" name="expires_at" placeholder="expires (optional)">
+        <button type="submit" class="create-btn">create</button>
+      </div>
+    </form>
+  </div>
+
+  {{if .Tokens}}
+  <table>
+    <thead><tr>
+      {{if .User.IsAdmin}}<th>owner</th>{{end}}
+      <th>token</th>
+      <th>kind</th>
+      <th>label</th>
+      <th>created</th>
+      <th>expires</th>
+      <th></th>
+    </tr></thead>
+    <tbody>
+    {{range .Tokens}}
+    {{$expired := isExpired .}}
+    <tr>
+      {{if $.User.IsAdmin}}<td>{{.Owner}}</td>{{end}}
+      <td>
+        <span class="token-val{{if $expired}} expired{{end}}" onclick="copyToken('{{.Value}}', this)" title="click to copy">{{.Value}}</span>
+        <span class="copied" id="copied-{{.ID}}">copied!</span>
+        {{if and (eq .Kind "inbox") (not $expired)}}
+        <a class="inbox-link" href="/inbox/{{.Value}}" target="_blank"> [inbox page]</a>
+        {{end}}
+      </td>
+      <td><span class="kind-badge {{.Kind}}">{{.Kind}}</span></td>
+      <td>{{if .Label.Valid}}{{.Label.String}}{{else}}<span style="color:var(--muted)">—</span>{{end}}</td>
+      <td>{{.CreatedAt | fmtTime}}</td>
+      <td>{{if .ExpiresAt.Valid}}{{.ExpiresAt.String | fmtTime}}{{if $expired}} <span style="color:#f06060">(expired)</span>{{end}}{{else}}—{{end}}</td>
+      <td>
+        <form method="POST" action="/admin/tokens/{{.ID}}/revoke" onsubmit="return confirm('revoke token?')">
+          <button type="submit" class="revoke-btn">revoke</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <div class="empty">no tokens yet</div>
+  {{end}}
+</main>
+<script>
+function copyToken(val, el) {
+  navigator.clipboard.writeText(val).then(() => {
+    // find sibling .copied span
+    const copied = el.nextElementSibling;
+    if (copied) {
+      copied.classList.add('show');
+      setTimeout(() => copied.classList.remove('show'), 1500);
+    }
+  });
+}
+function toggleTheme() {
+  var isLight = document.documentElement.classList.toggle('light');
+  document.cookie = 'pbin_theme=' + (isLight ? 'light' : 'dark') + ';path=/;max-age=31536000;samesite=lax';
+}
+</script>
+</body>
+</html>

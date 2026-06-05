@@ -14,6 +14,8 @@ header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;alig
 .username{color:var(--text)}
 button.logout,button.theme-toggle{background:none;border:none;cursor:pointer;font-family:inherit;font-size:12px;color:var(--muted)}
 button.logout:hover,button.theme-toggle:hover{color:var(--text)}
+a.nav-link{font-size:12px;color:var(--muted);text-decoration:none}
+a.nav-link:hover{color:var(--text)}
 main{max-width:1100px;margin:0 auto;padding:24px}
 
 /* Upload form */
@@ -69,6 +71,7 @@ tr:hover td{background:var(--surface)}
   <span class="logo">pb admin</span>
   <div class="hright">
     <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">◐</button>
+    <a class="nav-link" href="/admin/tokens">tokens</a>
     <span class="username">{{.User.Username}}{{if .User.IsAdmin}} <span style="color:var(--accent)">(admin)</span>{{end}}</span>
     <form method="POST" action="/admin/logout" style="display:inline">
       <button type="submit" class="logout">logout</button>
@@ -94,9 +97,9 @@ tr:hover td{background:var(--surface)}
       <button class="upload-btn" onclick="doUpload()">upload</button>
       <span class="upload-status" id="upstatus"></span>
     </div>
-    {{if .InboxToken}}
-    <div class="inbox-url">inbox: <a href="/inbox/{{.InboxToken}}">{{.BaseURL}}/inbox/{{.InboxToken}}</a></div>
-    {{end}}
+    {{range .Tokens}}{{if eq .Kind "inbox"}}
+    <div class="inbox-url">inbox ({{if .Label.Valid}}{{.Label.String}}{{else}}{{.Value}}{{end}}): <a href="/inbox/{{.Value}}">{{$.BaseURL}}/inbox/{{.Value}}</a></div>
+    {{end}}{{end}}
   </div>
   {{end}}
 

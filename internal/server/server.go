@@ -22,14 +22,15 @@ import (
 )
 
 type Server struct {
-	cfg   *config.Config
-	store *store.Store
-	mux   *http.ServeMux
-	tmpls *template.Template
+	cfg    *config.Config
+	store  *store.Store
+	tokens *store.TokenStore
+	mux    *http.ServeMux
+	tmpls  *template.Template
 }
 
-func New(cfg *config.Config, st *store.Store) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, mux: http.NewServeMux()}
+func New(cfg *config.Config, st *store.Store, ts *store.TokenStore) (*Server, error) {
+	s := &Server{cfg: cfg, store: st, tokens: ts, mux: http.NewServeMux()}
 
 	tmpls, err := template.New("").Funcs(template.FuncMap{
 		"fmtTime": func(s string) string {
@@ -70,6 +71,7 @@ func New(cfg *config.Config, st *store.Store) (*Server, error) {
 		"sub1": func(n int) int { return n - 1 },
 		"not":  func(b bool) bool { return !b },
 		"or":   func(a, b bool) bool { return a || b },
+		"isExpired": func(t store.Token) bool { return t.IsExpired() },
 	}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
@@ -100,6 +102,9 @@ func New(cfg *config.Config, st *store.Store) (*Server, error) {
 	s.mux.HandleFunc("POST /admin/paste/{id}/share", s.adminShareAdd)
 	s.mux.HandleFunc("DELETE /admin/paste/{id}/share/{username}", s.adminShareRemove)
 	s.mux.HandleFunc("POST /admin/paste/{id}/share/{username}/revoke", s.adminShareRemove)
+	s.mux.HandleFunc("GET /admin/tokens", s.adminTokensPage)
+	s.mux.HandleFunc("POST /admin/tokens", s.adminTokenCreate)
+	s.mux.HandleFunc("POST /admin/tokens/{id}/revoke", s.adminTokenRevoke)
 
 	return s, nil
 }
@@ -115,10 +120,14 @@ func (s *Server) render(w http.ResponseWriter, name string, data any) {
 }
 
 // resolveUser returns the authenticated user from either a session cookie or
-// Bearer token. Returns nil for unauthenticated requests.
+// resolveUser returns the authenticated user from a Bearer token or session cookie.
 func (s *Server) resolveUser(r *http.Request) *config.User {
-	if u := auth.BearerUser(r, s.cfg); u != nil {
-		return u
+	if raw := auth.ExtractBearer(r); raw != "" {
+		if tok, err := s.tokens.Lookup(raw); err == nil && tok.Kind == store.TokenKindAPI {
+			if u, ok := s.cfg.UsersByName[tok.Owner]; ok {
+				return u
+			}
+		}
 	}
 	sess := auth.GetSession(r, s.cfg.SecretKey)
 	if sess == nil {
@@ -145,16 +154,16 @@ func (s *Server) getPaste(id string, r *http.Request) (*store.Paste, error) {
 
 // inboxPage renders a public upload form for a given inbox token.
 func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
-	user, ok := s.cfg.InboxByToken[token]
-	if !ok {
+	raw := r.PathValue("token")
+	tok, err := s.tokens.Lookup(raw)
+	if err != nil || tok.Kind != store.TokenKindInbox {
 		http.Error(w, "invalid inbox token", http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "inbox.html", map[string]interface{}{
-		"Token":    token,
-		"Username": user.Username,
+		"Token":    raw,
+		"Username": tok.Owner,
 	})
 }
 
@@ -162,12 +171,13 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
 // POST /inbox/{token}
 // Accepts same fields as /api/paste except public (always private).
 func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
-	user, ok := s.cfg.InboxByToken[token]
-	if !ok {
+	raw := r.PathValue("token")
+	tok, err := s.tokens.Lookup(raw)
+	if err != nil || tok.Kind != store.TokenKindInbox {
 		jsonErr(w, http.StatusUnauthorized, "invalid inbox token")
 		return
 	}
+	owner := tok.Owner
 
 	// Reuse apiCreate logic by temporarily setting the bearer user in context.
 	// Simpler: just inline the same logic with the resolved user.
@@ -253,7 +263,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 
 	p := store.CreateParams{
 		ID:          pasteID,
-		Owner:       user.Username,
+		Owner:       owner,
 		Title:       strings.TrimSpace(r.FormValue("title")),
 		Filename:    filename,
 		ContentType: contentType,
@@ -679,15 +689,24 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	if hasMore {
 		pastes = pastes[:limit]
 	}
+	userTokens, _ := s.tokens.ListByOwner(user.Username)
+	// Find first api token for the upload form JS
+	apiToken := ""
+	for _, t := range userTokens {
+		if t.Kind == store.TokenKindAPI && !t.IsExpired() {
+			apiToken = t.Value
+			break
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "admin.html", map[string]interface{}{
-		"User":       user,
-		"Pastes":     pastes,
-		"Page":       page,
-		"HasMore":    hasMore,
-		"APIToken":   user.Token,
-		"InboxToken": user.InboxToken,
-		"BaseURL":    s.baseURL(r),
+		"User":     user,
+		"Pastes":   pastes,
+		"Page":     page,
+		"HasMore":  hasMore,
+		"Tokens":   userTokens,
+		"APIToken": apiToken,
+		"BaseURL":  s.baseURL(r),
 	})
 }
 
@@ -794,6 +813,92 @@ func (s *Server) adminShareRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/admin/paste/"+id+"/share", http.StatusFound)
+}
+
+// ---- Token management ------------------------------------------------------
+
+func (s *Server) adminTokensPage(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	var tokens []store.Token
+	var err error
+	if user.IsAdmin {
+		tokens, err = s.tokens.ListAll()
+	} else {
+		tokens, err = s.tokens.ListByOwner(user.Username)
+	}
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.render(w, "tokens.html", map[string]interface{}{
+		"User":    user,
+		"Tokens":  tokens,
+		"Users":   s.cfg.Users,
+		"BaseURL": s.baseURL(r),
+	})
+}
+
+func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	r.ParseForm()
+	owner := r.FormValue("owner")
+	if owner == "" {
+		owner = user.Username
+	}
+	// Non-admins can only create tokens for themselves
+	if !user.IsAdmin && owner != user.Username {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if _, ok := s.cfg.UsersByName[owner]; !ok {
+		http.Error(w, "unknown user", http.StatusBadRequest)
+		return
+	}
+	kind := store.TokenKind(r.FormValue("kind"))
+	if kind != store.TokenKindAPI && kind != store.TokenKindInbox {
+		http.Error(w, "invalid kind", http.StatusBadRequest)
+		return
+	}
+	label := strings.TrimSpace(r.FormValue("label"))
+	var expiresAt *time.Time
+	if exp := strings.TrimSpace(r.FormValue("expires_at")); exp != "" {
+		t, err := time.Parse("2006-01-02", exp)
+		if err != nil {
+			http.Error(w, "invalid expires_at (use YYYY-MM-DD)", http.StatusBadRequest)
+			return
+		}
+		t = t.UTC().Add(24*time.Hour - time.Second) // end of day
+		expiresAt = &t
+	}
+	if _, err := s.tokens.Create(owner, kind, label, expiresAt); err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/admin/tokens", http.StatusFound)
+}
+
+func (s *Server) adminTokenRevoke(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return
+	}
+	if err := s.tokens.Revoke(id, user.Username, user.IsAdmin); err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	http.Redirect(w, r, "/admin/tokens", http.StatusFound)
 }
 
 // ---- Auth helpers ----------------------------------------------------------
