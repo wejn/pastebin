@@ -8,16 +8,15 @@
 :root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:ui-monospace,monospace}
 :root.light{--bg:#f5f5f0;--surface:#ebebeb;--border:#d0d0cc;--text:#1a1a1a;--muted:#888;--accent:#3a7d00}
 body{background:var(--bg);color:var(--text);font-family:var(--mono);min-height:100vh}
-header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
-.logo{color:var(--accent);font-size:13px}
+header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.logo{color:var(--accent);font-size:13px;white-space:nowrap}
 .hright{display:flex;align-items:center;gap:16px;font-size:12px;color:var(--muted)}
 a.back{color:var(--muted);text-decoration:none}
 a.back:hover{color:var(--text)}
 button.theme-toggle{background:none;border:none;cursor:pointer;font-family:inherit;font-size:14px;color:var(--muted)}
 button.theme-toggle:hover{color:var(--text)}
-main{max-width:900px;margin:0 auto;padding:24px;display:flex;flex-direction:column;gap:28px}
+main{max-width:900px;margin:0 auto;padding:24px 16px;display:flex;flex-direction:column;gap:28px}
 
-/* Create form */
 .create-form{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:16px;display:flex;flex-direction:column;gap:10px}
 .create-form h2{font-size:12px;font-weight:400;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
 .form-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -30,7 +29,7 @@ main{max-width:900px;margin:0 auto;padding:24px;display:flex;flex-direction:colu
 .create-form input:focus,.create-form select:focus{outline:none;border-color:var(--accent)}
 .create-btn{background:var(--accent);color:#0f0f0f;border:none;border-radius:4px;padding:6px 16px;font-family:var(--mono);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
 
-/* Token table */
+/* Desktop table */
 table{width:100%;border-collapse:collapse;font-size:12px}
 th{text-align:left;padding:8px 12px;color:var(--muted);border-bottom:1px solid var(--border);font-weight:400}
 td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
@@ -53,6 +52,27 @@ tr:hover td{background:var(--surface)}
 .pw-form input{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:12px;padding:7px 10px}
 .pw-form input:focus{outline:none;border-color:var(--accent)}
 .form-error{font-size:12px;color:#f06060;margin-bottom:8px}
+
+/* Mobile cards */
+.card-list{display:none;flex-direction:column;gap:8px}
+.tok-card{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.tok-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.tok-val-wrap{display:flex;flex-direction:column;gap:4px;min-width:0}
+.tok-val{color:var(--accent);font-size:12px;word-break:break-all;cursor:pointer}
+.tok-val:active{opacity:.7}
+.tok-meta{font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 10px}
+.tok-card-bottom{display:flex;align-items:center;justify-content:space-between}
+
+@media(max-width:640px){
+  main{padding:16px 12px}
+  header{padding:12px 16px}
+  .desktop-table{display:none}
+  .card-list{display:flex}
+  .pw-form{max-width:100%}
+}
+@media(min-width:641px){
+  .card-list{display:none}
+}
 </style>
 <script>
 (function(){
@@ -93,7 +113,8 @@ tr:hover td{background:var(--surface)}
   </div>
 
   {{if .Tokens}}
-  <table>
+  <!-- Desktop table -->
+  <table class="desktop-table">
     <thead><tr>
       {{if .User.IsAdmin}}<th>owner</th>{{end}}
       <th>token</th>
@@ -128,6 +149,39 @@ tr:hover td{background:var(--surface)}
     {{end}}
     </tbody>
   </table>
+
+  <!-- Mobile cards -->
+  <div class="card-list">
+  {{range .Tokens}}
+  {{$expired := isExpired .}}
+  <div class="tok-card">
+    <div class="tok-card-top">
+      <div class="tok-val-wrap">
+        <span class="kind-badge {{.Kind}}" style="width:fit-content">{{.Kind}}</span>
+        <span class="tok-val{{if $expired}} expired{{end}}" onclick="copyTokenMobile('{{.Value}}', this)" title="tap to copy">{{.Value}}</span>
+      </div>
+    </div>
+    <div class="tok-meta">
+      {{if $.User.IsAdmin}}<span>{{.Owner}}</span>{{end}}
+      {{if .Label.Valid}}<span>{{.Label.String}}</span>{{end}}
+      <span>{{.CreatedAt | fmtTime}}</span>
+      {{if .ExpiresAt.Valid}}<span>exp {{.ExpiresAt.String | fmtTime}}{{if $expired}} <span style="color:#f06060">(expired)</span>{{end}}</span>{{end}}
+    </div>
+    <div class="tok-card-bottom">
+      <div style="display:flex;gap:8px;align-items:center">
+        {{if and (eq .Kind "inbox") (not $expired)}}
+        <a class="inbox-link" href="/inbox/{{.Value}}" target="_blank">inbox page</a>
+        {{end}}
+        <span class="copied" id="mcopied-{{.ID}}">copied!</span>
+      </div>
+      <form method="POST" action="/admin/tokens/{{.ID}}/revoke" onsubmit="return confirm('revoke token?')">
+        <button type="submit" class="revoke-btn">revoke</button>
+      </form>
+    </div>
+  </div>
+  {{end}}
+  </div>
+
   {{else}}
   <div class="empty">no tokens yet</div>
   {{end}}
@@ -144,12 +198,16 @@ tr:hover td{background:var(--surface)}
 <script>
 function copyToken(val, el) {
   navigator.clipboard.writeText(val).then(() => {
-    // find sibling .copied span
     const copied = el.nextElementSibling;
-    if (copied) {
-      copied.classList.add('show');
-      setTimeout(() => copied.classList.remove('show'), 1500);
-    }
+    if (copied) { copied.classList.add('show'); setTimeout(() => copied.classList.remove('show'), 1500); }
+  });
+}
+function copyTokenMobile(val, el) {
+  navigator.clipboard.writeText(val).then(() => {
+    // find the .copied span in this card
+    const card = el.closest('.tok-card');
+    const copied = card?.querySelector('.copied');
+    if (copied) { copied.classList.add('show'); setTimeout(() => copied.classList.remove('show'), 1500); }
   });
 }
 function toggleTheme() {

@@ -8,14 +8,16 @@
 :root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:ui-monospace,monospace}
 :root.light{--bg:#f5f5f0;--surface:#ebebeb;--border:#d0d0cc;--text:#1a1a1a;--muted:#888;--accent:#3a7d00}
 body{background:var(--bg);color:var(--text);font-family:var(--mono);min-height:100vh}
-header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
-.logo{color:var(--accent);font-size:13px}
+header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.logo{color:var(--accent);font-size:13px;white-space:nowrap}
 .hright{display:flex;align-items:center;gap:16px;font-size:12px;color:var(--muted)}
 a.back{color:var(--muted);text-decoration:none}
 a.back:hover{color:var(--text)}
 button.theme-toggle{background:none;border:none;cursor:pointer;font-family:inherit;font-size:14px;color:var(--muted)}
 button.theme-toggle:hover{color:var(--text)}
-main{max-width:900px;margin:0 auto;padding:24px;display:flex;flex-direction:column;gap:28px}
+main{max-width:900px;margin:0 auto;padding:24px 16px;display:flex;flex-direction:column;gap:28px}
+
+/* Desktop table */
 table{width:100%;border-collapse:collapse;font-size:12px}
 th{text-align:left;padding:8px 12px;color:var(--muted);border-bottom:1px solid var(--border);font-weight:400}
 td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top}
@@ -43,6 +45,39 @@ tr:hover td{background:var(--surface)}
 .create-form input:focus{outline:none;border-color:var(--accent)}
 .admin-label{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer}
 .create-btn{background:var(--accent);color:#0f0f0f;border:none;border-radius:4px;padding:6px 16px;font-family:var(--mono);font-size:12px;font-weight:600;cursor:pointer}
+
+/* Mobile cards */
+.card-list{display:none;flex-direction:column;gap:8px}
+.user-card{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:10px;position:relative}
+.user-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.user-card-name{font-size:13px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.user-card-meta{font-size:11px;color:var(--muted)}
+.user-card-actions{display:flex;flex-direction:column;gap:8px}
+.user-card-pw{display:flex;flex-direction:column;gap:6px}
+.user-card-pw input[type=password]{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:12px;padding:7px 10px;width:100%}
+.user-card-pw input:focus{outline:none;border-color:var(--accent)}
+.user-card-btns{display:flex;gap:6px;flex-wrap:wrap}
+
+/* Three-dot menu (reused) */
+.dot-menu-wrap{position:relative}
+.dot-btn{background:none;border:1px solid var(--border);color:var(--muted);font-family:var(--mono);font-size:14px;cursor:pointer;padding:2px 8px;border-radius:3px;line-height:1}
+.dot-btn:hover{border-color:#888;color:var(--text)}
+.dot-menu{display:none;position:absolute;right:0;top:calc(100% + 4px);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:6px;z-index:100;min-width:160px;flex-direction:column;gap:4px;box-shadow:0 4px 16px rgba(0,0,0,.4)}
+.dot-menu.open{display:flex}
+.dot-menu button{background:none;border:none;color:var(--muted);font-family:var(--mono);font-size:12px;cursor:pointer;padding:5px 8px;border-radius:3px;text-align:left;width:100%}
+.dot-menu button:hover{background:var(--bg);color:var(--text)}
+.dot-menu button.danger:hover{color:#f06060}
+.dot-menu-sep{border:none;border-top:1px solid var(--border);margin:2px 0}
+
+@media(max-width:640px){
+  main{padding:16px 12px}
+  header{padding:12px 16px}
+  .desktop-table{display:none}
+  .card-list{display:flex}
+}
+@media(min-width:641px){
+  .card-list{display:none}
+}
 </style>
 <script>
 (function(){
@@ -74,7 +109,9 @@ tr:hover td{background:var(--surface)}
       </div>
     </form>
   </div>
-  <table>
+
+  <!-- Desktop table -->
+  <table class="desktop-table">
     <thead><tr>
       <th>username</th>
       <th>status</th>
@@ -124,12 +161,65 @@ tr:hover td{background:var(--surface)}
     {{end}}
     </tbody>
   </table>
+
+  <!-- Mobile cards -->
+  <div class="card-list">
+  {{range .Users}}
+  {{$isSelf := eq .Username $.User.Username}}
+  <div class="user-card">
+    <div class="user-card-top">
+      <div class="user-card-name">
+        <span>{{.Username}}</span>
+        {{if .IsAdmin}}<span class="badge admin">admin</span>{{end}}
+        {{if .Disabled}}<span class="badge disabled">disabled</span>{{end}}
+        {{if $isSelf}}<span style="font-size:11px;color:var(--muted)">(you)</span>{{end}}
+      </div>
+      <span class="user-card-meta">{{fmtTime .CreatedAt}}</span>
+    </div>
+
+    {{if and (eq .Username $.ErrorTarget) $.Error}}
+    <div class="form-error">{{$.Error}}</div>
+    {{end}}
+
+    <!-- Password change always visible on mobile -->
+    <form method="POST" action="/admin/users/{{.Username}}/password" class="user-card-pw">
+      <input type="password" name="new_password" placeholder="new password" autocomplete="new-password" required>
+      <input type="password" name="confirm_password" placeholder="confirm password" autocomplete="new-password" required>
+      <button type="submit" class="pw-btn" style="align-self:flex-start">set password</button>
+    </form>
+
+    {{if not $isSelf}}
+    <div class="user-card-btns">
+      <form method="POST" action="/admin/users/{{.Username}}/toggle-admin">
+        <input type="hidden" name="admin" value="{{if .IsAdmin}}false{{else}}true{{end}}">
+        <button type="submit" class="toggle-admin">{{if .IsAdmin}}remove admin{{else}}make admin{{end}}</button>
+      </form>
+      {{if not .Disabled}}
+      <form method="POST" action="/admin/users/{{.Username}}/disable" onsubmit="return confirm('disable + wipe all data for {{.Username}}?')">
+        <button type="submit" class="disable-btn">disable + wipe</button>
+      </form>
+      {{end}}
+    </div>
+    {{end}}
+  </div>
+  {{end}}
+  </div>
 </main>
 <script>
 function toggleTheme() {
   var isLight = document.documentElement.classList.toggle('light');
   document.cookie = 'pbin_theme=' + (isLight ? 'light' : 'dark') + ';path=/;max-age=31536000;samesite=lax';
 }
+function toggleDotMenu(id, e) {
+  e.stopPropagation();
+  const menu = document.getElementById(id);
+  const isOpen = menu.classList.contains('open');
+  document.querySelectorAll('.dot-menu.open').forEach(m => m.classList.remove('open'));
+  if (!isOpen) menu.classList.add('open');
+}
+document.addEventListener('click', () => {
+  document.querySelectorAll('.dot-menu.open').forEach(m => m.classList.remove('open'));
+});
 </script>
 </body>
 </html>

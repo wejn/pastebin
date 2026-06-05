@@ -8,15 +8,15 @@
 :root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:ui-monospace,monospace}
 :root.light{--bg:#f5f5f0;--surface:#ebebeb;--border:#d0d0cc;--text:#1a1a1a;--muted:#888;--accent:#3a7d00}
 body{background:var(--bg);color:var(--text);font-family:var(--mono);min-height:100vh}
-header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
-.logo{color:var(--accent);font-size:13px}
-.hright{display:flex;align-items:center;gap:16px;font-size:12px;color:var(--muted)}
+header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.logo{color:var(--accent);font-size:13px;white-space:nowrap}
+.hright{display:flex;align-items:center;gap:16px;font-size:12px;color:var(--muted);flex-wrap:wrap}
 .username{color:var(--text)}
 button.logout,button.theme-toggle{background:none;border:none;cursor:pointer;font-family:inherit;font-size:12px;color:var(--muted)}
 button.logout:hover,button.theme-toggle:hover{color:var(--text)}
 a.nav-link{font-size:12px;color:var(--muted);text-decoration:none}
 a.nav-link:hover{color:var(--text)}
-main{max-width:1100px;margin:0 auto;padding:24px}
+main{max-width:1100px;margin:0 auto;padding:24px 16px}
 
 /* Upload form */
 .upload-toggle{background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);font-size:12px;padding:4px 12px;cursor:pointer;margin-bottom:12px}
@@ -41,6 +41,7 @@ main{max-width:1100px;margin:0 auto;padding:24px}
 .inbox-url:hover a{filter:none;user-select:text}
 .inbox-url a:hover{color:var(--text)}
 
+/* Desktop table */
 table{width:100%;border-collapse:collapse;font-size:12px}
 th{text-align:left;padding:8px 12px;color:var(--muted);border-bottom:1px solid var(--border);font-weight:400}
 td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
@@ -67,6 +68,45 @@ tr.row-expired td{opacity:.55}
 .share-link.shared{color:#4a90d9}
 .pagination{margin-top:20px;margin-bottom:20px;display:flex;gap:12px;font-size:12px;color:var(--muted)}
 .pagination a{color:var(--accent)}
+
+/* Mobile cards */
+.card-list{display:none;flex-direction:column;gap:1px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;position:relative}
+.card.card-expired{opacity:.55}
+.card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card-id-wrap{display:flex;align-items:center;gap:6px;min-width:0}
+.card-id{color:var(--accent);text-decoration:none;font-size:13px;font-weight:500}
+.card-id:hover{text-decoration:underline}
+.card-actions-inline{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.card-meta{font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 10px}
+.card-meta-item{white-space:nowrap}
+.card-meta-item.name{color:var(--text)}
+.card-bottom{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card-left{display:flex;align-items:center;gap:6px}
+
+/* Three-dot menu */
+.dot-menu-wrap{position:relative}
+.dot-btn{background:none;border:1px solid var(--border);color:var(--muted);font-family:var(--mono);font-size:14px;cursor:pointer;padding:2px 8px;border-radius:3px;line-height:1}
+.dot-btn:hover{border-color:#888;color:var(--text)}
+.dot-menu{display:none;position:absolute;right:0;top:calc(100% + 4px);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:6px;z-index:100;min-width:160px;flex-direction:column;gap:4px;box-shadow:0 4px 16px rgba(0,0,0,.4)}
+.dot-menu.open{display:flex}
+.dot-menu-row{display:flex;align-items:center;gap:4px}
+.dot-menu-row form{display:contents}
+.dot-menu a,.dot-menu button{background:none;border:none;color:var(--muted);font-family:var(--mono);font-size:12px;cursor:pointer;padding:5px 8px;border-radius:3px;text-align:left;text-decoration:none;width:100%;display:block}
+.dot-menu a:hover,.dot-menu button:hover{background:var(--bg);color:var(--text)}
+.dot-menu button.danger:hover{color:#f06060}
+.dot-menu .days-input{width:40px;margin-left:4px}
+.dot-menu-sep{border:none;border-top:1px solid var(--border);margin:2px 0}
+
+@media(max-width:640px){
+  main{padding:16px 12px}
+  header{padding:12px 16px}
+  .desktop-table{display:none}
+  .card-list{display:flex}
+}
+@media(min-width:641px){
+  .card-list{display:none}
+}
 </style>
 <script>
 (function(){
@@ -114,7 +154,8 @@ tr.row-expired td{opacity:.55}
   </div>
   {{end}}
 
-  <table>
+  <!-- Desktop table -->
+  <table class="desktop-table">
     <thead><tr>
       <th>id</th>
       <th>owner</th>
@@ -178,6 +219,69 @@ tr.row-expired td{opacity:.55}
     {{end}}
     </tbody>
   </table>
+
+  <!-- Mobile cards -->
+  <div class="card-list">
+  {{range .Pastes}}
+  {{$canManage := or $.User.IsAdmin (eq .Owner $.User.Username)}}
+  {{$expired := isPastExpiry .ExpiresAt}}
+  <div class="card{{if $expired}} card-expired{{end}}" id="card-{{.ID}}">
+    <div class="card-top">
+      <div class="card-id-wrap">
+        <a class="card-id" href="/p/{{.ID}}">{{.ID}}</a>
+        {{if .SourceTokenKind.Valid}}{{if eq .SourceTokenKind.String "inbox"}}<span class="src-dot inbox" title="via inbox{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{else}}<span class="src-dot api" title="via api{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{end}}{{end}}
+      </div>
+      <div class="card-actions-inline">
+        {{if $canManage}}
+        <button class="toggle{{if .Public}} public{{end}}" id="ctoggle-{{.ID}}"
+          onclick="toggle('{{.ID}}',{{if .Public}}false{{else}}true{{end}},true)">
+          {{if .Public}}public{{else}}private{{end}}
+        </button>
+        {{else}}
+        <span class="muted-text">{{if .Public}}public{{else}}private{{end}}</span>
+        {{end}}
+      </div>
+    </div>
+    <div class="card-meta">
+      <span class="card-meta-item name">{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</span>
+      {{if ne .Owner $.User.Username}}<span class="card-meta-item">{{.Owner}}</span>{{end}}
+      {{if .FileSize.Valid}}<span class="card-meta-item">{{fmtSize .FileSize.Int64}}</span>{{end}}
+      <span class="card-meta-item">{{fmtTime .CreatedAt}}</span>
+      {{if .ExpiresAt.Valid}}<span class="card-meta-item">{{if $expired}}<span style="color:#f06060">expired</span>{{else}}exp {{.ExpiresAt.String | fmtTime}}{{end}}</span>{{end}}
+    </div>
+    {{if $canManage}}
+    <div class="card-bottom">
+      <div class="card-left">
+        <form method="POST" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('delete?')" style="display:inline">
+          <button type="submit" class="del-btn">del</button>
+        </form>
+        {{if gt .ShareCount 0}}<a class="share-link shared" href="/admin/paste/{{.ID}}/share">shared ({{.ShareCount}})</a>{{end}}
+      </div>
+      <div class="dot-menu-wrap">
+        <button class="dot-btn" onclick="toggleDotMenu('dm-{{.ID}}',event)" title="more actions">⋯</button>
+        <div class="dot-menu" id="dm-{{.ID}}">
+          <a href="/admin/paste/{{.ID}}/share" class="dot-menu-item">manage sharing{{if gt .ShareCount 0}} ({{.ShareCount}}){{end}}</a>
+          <hr class="dot-menu-sep">
+          <div class="dot-menu-row">
+            <form method="POST" action="/admin/paste/{{.ID}}/extend" style="display:flex;align-items:center;gap:4px;width:100%;padding:2px 8px">
+              <span style="font-size:12px;color:var(--muted);flex:1">extend</span>
+              <input type="number" name="days" value="7" min="1" max="3650" class="days-input dot-days">
+              <button type="submit" class="extend-btn">+</button>
+            </form>
+          </div>
+          {{if .ExpiresAt.Valid}}
+          <form method="POST" action="/admin/paste/{{.ID}}/unexpire">
+            <button type="submit" style="width:100%">remove expiry</button>
+          </form>
+          {{end}}
+        </div>
+      </div>
+    </div>
+    {{end}}
+  </div>
+  {{end}}
+  </div>
+
   <div class="pagination">
     {{if gt .Page 1}}<a href="/admin?page={{sub1 .Page}}">&larr; prev</a>{{end}}
     <span>page {{.Page}}</span>
@@ -220,12 +324,10 @@ async function doUpload(file, textOverride) {
   }
 }
 
-// File input change
 document.getElementById('upfile')?.addEventListener('change', function() {
   if (this.files[0]) doUpload(this.files[0]);
 });
 
-// Drag and drop
 const hint = document.getElementById('drophint');
 if (hint) {
   document.addEventListener('dragover', e => { e.preventDefault(); hint.classList.add('active'); });
@@ -241,12 +343,9 @@ if (hint) {
   });
 }
 
-// Ctrl+V / Cmd+V paste
 document.addEventListener('paste', e => {
-  // Don't intercept if user is typing in a focused input/textarea
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-
   const items = e.clipboardData.items;
   for (const item of items) {
     if (item.kind === 'file') {
@@ -256,7 +355,6 @@ document.addEventListener('paste', e => {
       return;
     }
   }
-  // Text — put in textarea and open form
   const text = e.clipboardData.getData('text/plain');
   if (text) {
     e.preventDefault();
@@ -266,17 +364,41 @@ document.addEventListener('paste', e => {
   }
 });
 
-async function toggle(id, pub) {
+async function toggle(id, pub, isCard) {
   const fd = new FormData();
   fd.append("public", pub);
   const r = await fetch("/admin/paste/"+id, {method:"PUT", body:fd});
   if (r.ok) {
+    // Update desktop toggle
     const btn = document.getElementById("toggle-"+id);
-    btn.textContent = pub ? "public" : "private";
-    btn.className = pub ? "toggle public" : "toggle";
-    btn.setAttribute("onclick", "toggle('"+id+"',"+!pub+")");
+    if (btn) {
+      btn.textContent = pub ? "public" : "private";
+      btn.className = pub ? "toggle public" : "toggle";
+      btn.setAttribute("onclick", "toggle('"+id+"',"+!pub+")");
+    }
+    // Update mobile toggle
+    const cbtn = document.getElementById("ctoggle-"+id);
+    if (cbtn) {
+      cbtn.textContent = pub ? "public" : "private";
+      cbtn.className = pub ? "toggle public" : "toggle";
+      cbtn.setAttribute("onclick", "toggle('"+id+"',"+!pub+",true)");
+    }
   }
 }
+
+function toggleDotMenu(id, e) {
+  e.stopPropagation();
+  const menu = document.getElementById(id);
+  const isOpen = menu.classList.contains('open');
+  // close all open menus
+  document.querySelectorAll('.dot-menu.open').forEach(m => m.classList.remove('open'));
+  if (!isOpen) menu.classList.add('open');
+}
+
+document.addEventListener('click', () => {
+  document.querySelectorAll('.dot-menu.open').forEach(m => m.classList.remove('open'));
+});
+
 function toggleTheme() {
   var isLight = document.documentElement.classList.toggle('light');
   var val = isLight ? 'light' : 'dark';
