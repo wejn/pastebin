@@ -68,8 +68,7 @@ tr:hover td{background:var(--surface)}
       </td>
       <td><a class="share-link{{if gt .ShareCount 0}} shared{{end}}" href="/admin/paste/{{.ID}}/share">share{{if gt .ShareCount 0}} ({{.ShareCount}}){{end}}</a></td>
       <td>
-        <form method="POST" action="/admin/paste/{{.ID}}" onsubmit="return confirm('delete?')">
-          <input type="hidden" name="_method" value="delete">
+        <form method="POST" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('delete?')">
           <button type="submit" class="del-btn">del</button>
         </form>
       </td>

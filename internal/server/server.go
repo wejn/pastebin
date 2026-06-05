@@ -90,6 +90,7 @@ func New(cfg *config.Config, st *store.Store) (*Server, error) {
 	s.mux.HandleFunc("GET /admin", s.adminIndex)
 	s.mux.HandleFunc("PUT /admin/paste/{id}", s.adminUpdate)
 	s.mux.HandleFunc("DELETE /admin/paste/{id}", s.adminDelete)
+	s.mux.HandleFunc("POST /admin/paste/{id}/delete", s.adminDelete)
 	s.mux.HandleFunc("GET /admin/paste/{id}/share", s.adminSharePage)
 	s.mux.HandleFunc("POST /admin/paste/{id}/share", s.adminShareAdd)
 	s.mux.HandleFunc("DELETE /admin/paste/{id}/share/{username}", s.adminShareRemove)
