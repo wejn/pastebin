@@ -14,7 +14,7 @@ var ErrExpired = errors.New("expired")
 type Paste struct {
 	ID          string
 	Owner       string
-	Title       string
+	Title       sql.NullString
 	Body        sql.NullString
 	Filename    sql.NullString
 	ContentType sql.NullString

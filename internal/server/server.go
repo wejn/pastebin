@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -97,6 +98,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+func (s *Server) render(w http.ResponseWriter, name string, data any) {
+	if err := s.tmpls.ExecuteTemplate(w, name, data); err != nil {
+		log.Printf("template %s error: %v", name, err)
+	}
+}
+
+// ---- API -------------------------------------------------------------------
+
 func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	user := s.requireBearer(w, r)
 	if user == nil {
@@ -185,164 +194,6 @@ func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]bool{"ok": true})
 }
 
-func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	user := s.sessionUser(r)
-	var paste *store.Paste
-	var err error
-	if user != nil {
-		paste, err = s.store.Get(id, user.Username)
-	} else {
-		paste, err = s.store.GetPublic(id)
-	}
-	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	s.tmpls.ExecuteTemplate(w, "paste.html", paste)
-}
-
-func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	user := s.sessionUser(r)
-	var paste *store.Paste
-	var err error
-	if user != nil {
-		paste, err = s.store.Get(id, user.Username)
-	} else {
-		paste, err = s.store.GetPublic(id)
-	}
-	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
-		return
-	}
-	if !paste.Body.Valid {
-		http.Error(w, "no text body", http.StatusNotFound)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte(paste.Body.String))
-}
-
-func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	user := s.sessionUser(r)
-	var paste *store.Paste
-	var err error
-	if user != nil {
-		paste, err = s.store.Get(id, user.Username)
-	} else {
-		paste, err = s.store.GetPublic(id)
-	}
-	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
-		return
-	}
-	if !paste.FilePath.Valid {
-		http.Error(w, "no file", http.StatusNotFound)
-		return
-	}
-	ct := "application/octet-stream"
-	if paste.ContentType.Valid && paste.ContentType.String != "" {
-		ct = paste.ContentType.String
-	}
-	name := "download"
-	if paste.Filename.Valid {
-		name = paste.Filename.String
-	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
-	http.ServeFile(w, r, paste.FilePath.String)
-}
-
-func (s *Server) adminLoginPage(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	s.tmpls.ExecuteTemplate(w, "login.html", map[string]string{"Error": ""})
-}
-
-func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
-	user, ok := s.cfg.UsersByName[r.FormValue("username")]
-	if !ok || !user.CheckPassword(r.FormValue("password")) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusUnauthorized)
-		s.tmpls.ExecuteTemplate(w, "login.html", map[string]string{"Error": "invalid credentials"})
-		return
-	}
-	auth.SetSession(w, user, s.cfg.SecretKey)
-	http.Redirect(w, r, "/admin", http.StatusFound)
-}
-
-func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
-	auth.ClearSession(w)
-	http.Redirect(w, r, "/admin/login", http.StatusFound)
-}
-
-func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
-	user := s.requireSession(w, r)
-	if user == nil {
-		return
-	}
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	limit := 50
-	offset := (page - 1) * limit
-	owner := ""
-	if !user.IsAdmin {
-		owner = user.Username
-	}
-	pastes, err := s.store.List(store.ListParams{Owner: owner, Limit: limit + 1, Offset: offset})
-	if err != nil {
-		http.Error(w, "db error", http.StatusInternalServerError)
-		return
-	}
-	hasMore := len(pastes) > limit
-	if hasMore {
-		pastes = pastes[:limit]
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	s.tmpls.ExecuteTemplate(w, "admin.html", map[string]interface{}{
-		"User":    user,
-		"Pastes":  pastes,
-		"Page":    page,
-		"HasMore": hasMore,
-	})
-}
-
-func (s *Server) adminUpdate(w http.ResponseWriter, r *http.Request) {
-	user := s.requireSession(w, r)
-	if user == nil {
-		return
-	}
-	id := r.PathValue("id")
-	r.ParseForm()
-	if err := s.store.SetPublic(id, user.Username, truthy(r.FormValue("public")), user.IsAdmin); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
-		return
-	}
-	jsonOK(w, map[string]bool{"ok": true})
-}
-
-func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request) {
-	user := s.requireSession(w, r)
-	if user == nil {
-		return
-	}
-	id := r.PathValue("id")
-	paste, err := s.store.Delete(id, user.Username, user.IsAdmin)
-	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
-		return
-	}
-	if fi := paste.FileInfo(); fi != nil {
-		os.Remove(fi.Path)
-	}
-	http.Redirect(w, r, "/admin", http.StatusFound)
-}
-
 // ---- API share endpoints ---------------------------------------------------
 
 func (s *Server) apiShareAdd(w http.ResponseWriter, r *http.Request) {
@@ -405,6 +256,168 @@ func (s *Server) apiShareList(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]interface{}{"paste_id": id, "shared_with": users})
 }
 
+// ---- Public views ----------------------------------------------------------
+
+func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	user := s.sessionUser(r)
+	var paste *store.Paste
+	var err error
+	if user != nil {
+		paste, err = s.store.Get(id, user.Username)
+	} else {
+		paste, err = s.store.GetPublic(id)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.render(w, "paste.html", paste)
+}
+
+func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	user := s.sessionUser(r)
+	var paste *store.Paste
+	var err error
+	if user != nil {
+		paste, err = s.store.Get(id, user.Username)
+	} else {
+		paste, err = s.store.GetPublic(id)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	if !paste.Body.Valid {
+		http.Error(w, "no text body", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Write([]byte(paste.Body.String))
+}
+
+func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	user := s.sessionUser(r)
+	var paste *store.Paste
+	var err error
+	if user != nil {
+		paste, err = s.store.Get(id, user.Username)
+	} else {
+		paste, err = s.store.GetPublic(id)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	if !paste.FilePath.Valid {
+		http.Error(w, "no file", http.StatusNotFound)
+		return
+	}
+	ct := "application/octet-stream"
+	if paste.ContentType.Valid && paste.ContentType.String != "" {
+		ct = paste.ContentType.String
+	}
+	name := "download"
+	if paste.Filename.Valid {
+		name = paste.Filename.String
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+	http.ServeFile(w, r, paste.FilePath.String)
+}
+
+// ---- Admin -----------------------------------------------------------------
+
+func (s *Server) adminLoginPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.render(w, "login.html", map[string]string{"Error": ""})
+}
+
+func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
+	user, ok := s.cfg.UsersByName[r.FormValue("username")]
+	if !ok || !user.CheckPassword(r.FormValue("password")) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		s.render(w, "login.html", map[string]string{"Error": "invalid credentials"})
+		return
+	}
+	auth.SetSession(w, user, s.cfg.SecretKey)
+	http.Redirect(w, r, "/admin", http.StatusFound)
+}
+
+func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
+	auth.ClearSession(w)
+	http.Redirect(w, r, "/admin/login", http.StatusFound)
+}
+
+func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	limit := 50
+	offset := (page - 1) * limit
+	owner := ""
+	if !user.IsAdmin {
+		owner = user.Username
+	}
+	pastes, err := s.store.List(store.ListParams{Owner: owner, Limit: limit + 1, Offset: offset})
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	hasMore := len(pastes) > limit
+	if hasMore {
+		pastes = pastes[:limit]
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.render(w, "admin.html", map[string]interface{}{
+		"User":    user,
+		"Pastes":  pastes,
+		"Page":    page,
+		"HasMore": hasMore,
+	})
+}
+
+func (s *Server) adminUpdate(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	r.ParseForm()
+	if err := s.store.SetPublic(id, user.Username, truthy(r.FormValue("public")), user.IsAdmin); err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	jsonOK(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	paste, err := s.store.Delete(id, user.Username, user.IsAdmin)
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	if fi := paste.FileInfo(); fi != nil {
+		os.Remove(fi.Path)
+	}
+	http.Redirect(w, r, "/admin", http.StatusFound)
+}
+
 // ---- Admin share UI --------------------------------------------------------
 
 func (s *Server) adminSharePage(w http.ResponseWriter, r *http.Request) {
@@ -434,7 +447,7 @@ func (s *Server) adminSharePage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	s.tmpls.ExecuteTemplate(w, "share.html", map[string]interface{}{
+	s.render(w, "share.html", map[string]interface{}{
 		"User":       user,
 		"Paste":      p,
 		"Shares":     shares,
@@ -478,6 +491,8 @@ func (s *Server) adminShareRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	http.Redirect(w, r, "/admin/paste/"+id+"/share", http.StatusFound)
 }
+
+// ---- Helpers ---------------------------------------------------------------
 
 func (s *Server) sessionUser(r *http.Request) *config.User {
 	sess := auth.GetSession(r, s.cfg.SecretKey)
