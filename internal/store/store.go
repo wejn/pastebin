@@ -75,17 +75,75 @@ func (s *Store) Create(p CreateParams) error {
 	return err
 }
 
-// Get returns a paste visible to the given owner (or any public paste if owner=="").
-// Admin callers should use GetAdmin.
-func (s *Store) Get(id, owner string) (*Paste, error) {
+// Get returns a paste visible to the given user: owner, public, or explicitly shared.
+func (s *Store) Get(id, username string) (*Paste, error) {
 	p, err := s.getByID(id)
 	if err != nil {
 		return nil, err
 	}
-	if p.Owner != owner && !p.Public {
+	if p.Owner == username || p.Public {
+		return checkExpiry(p)
+	}
+	// Check share grant
+	var count int
+	s.db.QueryRow(`SELECT COUNT(*) FROM paste_shares WHERE paste_id=? AND username=?`, id, username).Scan(&count)
+	if count == 0 {
 		return nil, ErrForbidden
 	}
 	return checkExpiry(p)
+}
+
+// AddShare grants read access on a paste to a user. Only the owner or an admin may call this.
+func (s *Store) AddShare(pasteID, requester, grantee string, isAdmin bool) error {
+	p, err := s.getByID(pasteID)
+	if err != nil {
+		return err
+	}
+	if !isAdmin && p.Owner != requester {
+		return ErrForbidden
+	}
+	_, err = s.db.Exec(
+		`INSERT OR IGNORE INTO paste_shares (paste_id, username) VALUES (?, ?)`,
+		pasteID, grantee,
+	)
+	return err
+}
+
+// RemoveShare revokes read access. Only the owner or an admin may call this.
+func (s *Store) RemoveShare(pasteID, requester, grantee string, isAdmin bool) error {
+	p, err := s.getByID(pasteID)
+	if err != nil {
+		return err
+	}
+	if !isAdmin && p.Owner != requester {
+		return ErrForbidden
+	}
+	_, err = s.db.Exec(
+		`DELETE FROM paste_shares WHERE paste_id=? AND username=?`,
+		pasteID, grantee,
+	)
+	return err
+}
+
+// ListShares returns usernames that have been granted access to a paste.
+func (s *Store) ListShares(pasteID string) ([]string, error) {
+	rows, err := s.db.Query(
+		`SELECT username FROM paste_shares WHERE paste_id=? ORDER BY username`,
+		pasteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }
 
 // GetPublic returns a paste only if it is public (used for unauthenticated viewing).

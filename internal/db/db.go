@@ -38,6 +38,14 @@ func migrate(d *sql.DB) error {
 		CREATE INDEX IF NOT EXISTS idx_pastes_owner   ON pastes (owner);
 		CREATE INDEX IF NOT EXISTS idx_pastes_created ON pastes (created_at);
 		CREATE INDEX IF NOT EXISTS idx_pastes_expires ON pastes (expires_at);
+
+		CREATE TABLE IF NOT EXISTS paste_shares (
+			paste_id   TEXT NOT NULL REFERENCES pastes(id) ON DELETE CASCADE,
+			username   TEXT NOT NULL,
+			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+			PRIMARY KEY (paste_id, username)
+		);
+		CREATE INDEX IF NOT EXISTS idx_shares_username ON paste_shares (username);
 	`)
 	return err
 }

@@ -74,6 +74,9 @@ func New(cfg *config.Config, st *store.Store) (*Server, error) {
 
 	s.mux.HandleFunc("POST /api/paste", s.apiCreate)
 	s.mux.HandleFunc("DELETE /api/paste/{id}", s.apiDelete)
+	s.mux.HandleFunc("POST /api/paste/{id}/share", s.apiShareAdd)
+	s.mux.HandleFunc("DELETE /api/paste/{id}/share/{username}", s.apiShareRemove)
+	s.mux.HandleFunc("GET /api/paste/{id}/share", s.apiShareList)
 	s.mux.HandleFunc("GET /p/{id}", s.pasteShow)
 	s.mux.HandleFunc("GET /p/{id}/raw", s.pasteRaw)
 	s.mux.HandleFunc("GET /p/{id}/download", s.pasteDownload)
@@ -83,6 +86,9 @@ func New(cfg *config.Config, st *store.Store) (*Server, error) {
 	s.mux.HandleFunc("GET /admin", s.adminIndex)
 	s.mux.HandleFunc("PUT /admin/paste/{id}", s.adminUpdate)
 	s.mux.HandleFunc("DELETE /admin/paste/{id}", s.adminDelete)
+	s.mux.HandleFunc("GET /admin/paste/{id}/share", s.adminSharePage)
+	s.mux.HandleFunc("POST /admin/paste/{id}/share", s.adminShareAdd)
+	s.mux.HandleFunc("DELETE /admin/paste/{id}/share/{username}", s.adminShareRemove)
 
 	return s, nil
 }
@@ -335,6 +341,142 @@ func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request) {
 		os.Remove(fi.Path)
 	}
 	http.Redirect(w, r, "/admin", http.StatusFound)
+}
+
+// ---- API share endpoints ---------------------------------------------------
+
+func (s *Server) apiShareAdd(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	r.ParseForm()
+	grantee := strings.TrimSpace(r.FormValue("username"))
+	if grantee == "" {
+		jsonErr(w, http.StatusBadRequest, "username required")
+		return
+	}
+	if _, ok := s.cfg.UsersByName[grantee]; !ok {
+		jsonErr(w, http.StatusBadRequest, "unknown user")
+		return
+	}
+	if err := s.store.AddShare(r.PathValue("id"), user.Username, grantee, user.IsAdmin); err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	jsonOK(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) apiShareRemove(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	if err := s.store.RemoveShare(r.PathValue("id"), user.Username, r.PathValue("username"), user.IsAdmin); err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	jsonOK(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) apiShareList(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	p, err := s.store.GetAdmin(id)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	if p.Owner != user.Username && !user.IsAdmin {
+		jsonErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	users, err := s.store.ListShares(id)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if users == nil {
+		users = []string{}
+	}
+	jsonOK(w, map[string]interface{}{"paste_id": id, "shared_with": users})
+}
+
+// ---- Admin share UI --------------------------------------------------------
+
+func (s *Server) adminSharePage(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	p, err := s.store.GetAdmin(id)
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	if p.Owner != user.Username && !user.IsAdmin {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	shares, err := s.store.ListShares(id)
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	var candidates []string
+	for _, u := range s.cfg.Users {
+		if u.Username != p.Owner {
+			candidates = append(candidates, u.Username)
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.tmpls.ExecuteTemplate(w, "share.html", map[string]interface{}{
+		"User":       user,
+		"Paste":      p,
+		"Shares":     shares,
+		"Candidates": candidates,
+	})
+}
+
+func (s *Server) adminShareAdd(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	r.ParseForm()
+	grantee := strings.TrimSpace(r.FormValue("username"))
+	if grantee == "" {
+		http.Error(w, "username required", http.StatusBadRequest)
+		return
+	}
+	if _, ok := s.cfg.UsersByName[grantee]; !ok {
+		http.Error(w, "unknown user", http.StatusBadRequest)
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.store.AddShare(id, user.Username, grantee, user.IsAdmin); err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	http.Redirect(w, r, "/admin/paste/"+id+"/share", http.StatusFound)
+}
+
+func (s *Server) adminShareRemove(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	grantee := r.PathValue("username")
+	if err := s.store.RemoveShare(id, user.Username, grantee, user.IsAdmin); err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	http.Redirect(w, r, "/admin/paste/"+id+"/share", http.StatusFound)
 }
 
 func (s *Server) sessionUser(r *http.Request) *config.User {

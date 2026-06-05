@@ -25,6 +25,8 @@ tr:hover td{background:var(--surface)}
 .toggle.public{color:var(--accent);border-color:var(--accent)}
 .del-btn{background:none;border:1px solid transparent;color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:3px 8px;border-radius:3px}
 .del-btn:hover{border-color:#ff6b6b;color:#ff6b6b}
+.share-link{font-size:11px;color:var(--muted);text-decoration:none;padding:3px 8px;border:1px solid transparent;border-radius:3px}
+.share-link:hover{color:var(--accent);border-color:var(--accent)}
 .pagination{margin-top:20px;display:flex;gap:12px;font-size:12px;color:var(--muted)}
 .pagination a{color:var(--accent)}
 </style>
@@ -45,7 +47,7 @@ tr:hover td{background:var(--surface)}
       <th>id</th>
       {{if .User.IsAdmin}}<th>owner</th>{{end}}
       <th>title/file</th><th>type</th><th>size</th>
-      <th>created</th><th>expires</th><th>visibility</th><th></th>
+      <th>created</th><th>expires</th><th>visibility</th><th>sharing</th><th></th>
     </tr></thead>
     <tbody>
     {{range .Pastes}}
@@ -63,6 +65,7 @@ tr:hover td{background:var(--surface)}
           {{if .Public}}public{{else}}private{{end}}
         </button>
       </td>
+      <td><a class="share-link" href="/admin/paste/{{.ID}}/share">share</a></td>
       <td>
         <form method="POST" action="/admin/paste/{{.ID}}" onsubmit="return confirm('delete?')">
           <input type="hidden" name="_method" value="delete">
