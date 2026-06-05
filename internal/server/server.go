@@ -133,6 +133,9 @@ func (s *Server) resolveUser(r *http.Request) *config.User {
 func (s *Server) getPaste(id string, r *http.Request) (*store.Paste, error) {
 	user := s.resolveUser(r)
 	if user != nil {
+		if user.IsAdmin {
+			return s.store.GetAdmin(id)
+		}
 		return s.store.Get(id, user.Username)
 	}
 	return s.store.GetPublic(id)
