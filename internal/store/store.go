@@ -77,12 +77,17 @@ func (s *Store) Create(p CreateParams) error {
 		return v
 	}
 
+	var srcToken interface{}
+	if p.SourceTokenID != nil {
+		srcToken = *p.SourceTokenID
+	}
+
 	_, err := s.db.Exec(`
-		INSERT INTO pastes (id, owner, title, body, filename, content_type, file_path, file_size, public, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO pastes (id, owner, title, body, filename, content_type, file_path, file_size, public, expires_at, source_token_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.Owner, nullStr(p.Title), nullStr(p.Body),
 		nullStr(p.Filename), nullStr(p.ContentType), nullStr(p.FilePath),
-		nullInt(p.FileSize), boolToInt(p.Public), expiresAt,
+		nullInt(p.FileSize), boolToInt(p.Public), expiresAt, srcToken,
 	)
 	return err
 }
