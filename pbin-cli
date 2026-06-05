@@ -11,11 +11,20 @@ Dependencies: Python 3.6+, stdlib only.
 import argparse
 import json
 import os
+import ssl
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+# work around "Path length given without key usage keyCertSign"
+def _build_opener():
+    ctx = ssl.create_default_context()
+    ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+
+_OPENER = _build_opener()
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +110,7 @@ def api_request(method, url, token, body=None, content_type=None):
         headers["Content-Type"] = content_type
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req) as resp:
+        with _OPENER.open(req) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
         try:
@@ -117,7 +126,7 @@ def api_request_noauth(method, url, body=None, content_type=None):
         headers["Content-Type"] = content_type
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req) as resp:
+        with _OPENER.open(req) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
         try:
@@ -187,6 +196,7 @@ def cmd_create(args, url, token):
             die("no input")
         ct_part = "application/octet-stream" if _is_binary(data) else "text/plain; charset=utf-8"
         body, ct = multipart_body(fields, ("file", "stdin.txt", data, ct_part))
+    status, resp = api_request("POST", f"{url}/api/paste", token, body, ct)
     if status != 200:
         die(f"server error {status}: {resp.get('error', resp)}")
 
