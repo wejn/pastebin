@@ -797,11 +797,7 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.
 }
 
 func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) *config.User {
-	// Accept either bearer token or session cookie (for browser-based uploads)
-	if u := auth.BearerUser(r, s.cfg); u != nil {
-		return u
-	}
-	if u := s.sessionUser(r); u != nil {
+	if u := s.resolveUser(r); u != nil {
 		return u
 	}
 	jsonErr(w, http.StatusUnauthorized, "unauthorized")
