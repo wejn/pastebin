@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io"
@@ -296,7 +297,6 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
-	// If the paste is a file, read it for inline display if it looks like text.
 	if paste.FilePath.Valid {
 		looksLikeText := isTextContent(paste.ContentType)
 		if !looksLikeText && paste.Filename.Valid {
@@ -306,6 +306,9 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			if data, err := os.ReadFile(paste.FilePath.String); err == nil {
 				paste.FileContent = sql.NullString{String: string(data), Valid: true}
 			}
+		} else {
+			paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
+			paste.IsHexDump = true
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -598,6 +601,69 @@ func (s *Server) baseURL(r *http.Request) string {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
+}
+
+const hexDumpLimit = 64 * 1024 // 64 KB
+
+// hexDump produces xxd-style output for up to hexDumpLimit bytes of the file.
+func hexDump(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return "(could not read file)"
+	}
+	defer f.Close()
+
+	buf := make([]byte, hexDumpLimit)
+	n, _ := io.ReadFull(f, buf)
+	data := buf[:n]
+
+	// Check if file is larger than our limit
+	extra := make([]byte, 1)
+	truncated := false
+	if nr, _ := f.Read(extra); nr > 0 {
+		truncated = true
+	}
+
+	var sb strings.Builder
+	for i := 0; i < len(data); i += 16 {
+		end := i + 16
+		if end > len(data) {
+			end = len(data)
+		}
+		row := data[i:end]
+
+		// Offset
+		fmt.Fprintf(&sb, "%08x:  ", i)
+
+		// Hex bytes (two groups of 8)
+		for j := 0; j < 16; j++ {
+			if j == 8 {
+				sb.WriteString(" ")
+			}
+			if j < len(row) {
+				fmt.Fprintf(&sb, "%s ", hex.EncodeToString(row[j:j+1]))
+			} else {
+				sb.WriteString("   ")
+			}
+		}
+
+		// ASCII
+		sb.WriteString(" |")
+		for _, b := range row {
+			if b >= 0x20 && b < 0x7f {
+				sb.WriteByte(b)
+			} else {
+				sb.WriteByte('.')
+			}
+		}
+		sb.WriteString("|\n")
+	}
+
+	if truncated {
+		fmt.Fprintf(&sb, "\n... truncated at %d bytes (full file available via download)", hexDumpLimit)
+	}
+
+	return sb.String()
 }
 
 // isTextContent returns true for content types / filenames that should be rendered inline as text.

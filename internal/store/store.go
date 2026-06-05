@@ -25,6 +25,8 @@ type Paste struct {
 	CreatedAt   string
 	// FileContent is populated on demand when file is text and rendered inline.
 	FileContent sql.NullString
+	// IsHexDump is true when FileContent contains an xxd-style hex dump.
+	IsHexDump bool
 }
 
 type CreateParams struct {
