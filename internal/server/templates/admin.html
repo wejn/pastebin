@@ -151,7 +151,7 @@ tr:hover td{background:var(--surface)}
   </div>
 </main>
 <script>
-const API_TOKEN = {{.APIToken | printf "%q"}};
+const API_TOKEN = "{{.APIToken}}";
 
 async function doUpload(file, textOverride) {
   const status = document.getElementById('upstatus');

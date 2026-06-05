@@ -59,7 +59,7 @@ input[type=file]{font-size:12px;color:var(--muted);flex:1}
   <div class="status" id="status"></div>
 </main>
 <script>
-const TOKEN = {{.Token | printf "%q"}};
+const TOKEN = "{{.Token}}";
 
 async function doUpload(fileOverride) {
   const btn = document.getElementById('submitbtn');
