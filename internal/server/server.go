@@ -614,7 +614,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		// render inline rather than downloading. Only affects the response
 		// headers — stored content-type is unchanged.
 		serveCT := ct
-		if !looksLikeBinary && !strings.HasPrefix(strings.ToLower(ct), "text/") {
+		if !looksLikeBinary && !strings.HasPrefix(strings.ToLower(ct), "text/") && !strings.HasPrefix(strings.ToLower(ct), "image/") {
 			serveCT = "text/plain; charset=utf-8"
 		}
 
