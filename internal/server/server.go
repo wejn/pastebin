@@ -466,10 +466,11 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	limit := 50
 	offset := (page - 1) * limit
 	owner := ""
+	sharedWith := ""
 	if !user.IsAdmin {
-		owner = user.Username
+		sharedWith = user.Username
 	}
-	pastes, err := s.store.List(store.ListParams{Owner: owner, Limit: limit + 1, Offset: offset})
+	pastes, err := s.store.List(store.ListParams{Owner: owner, SharedWith: sharedWith, Limit: limit + 1, Offset: offset})
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return

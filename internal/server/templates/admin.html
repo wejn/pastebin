@@ -46,7 +46,7 @@ tr:hover td{background:var(--surface)}
   <table>
     <thead><tr>
       <th>id</th>
-      {{if .User.IsAdmin}}<th>owner</th>{{end}}
+      <th>owner</th>
       <th>title/file</th><th>type</th><th>size</th>
       <th>created</th><th>expires</th><th>visibility</th><th>sharing</th><th></th>
     </tr></thead>
@@ -54,7 +54,7 @@ tr:hover td{background:var(--surface)}
     {{range .Pastes}}
     <tr id="row-{{.ID}}">
       <td><a class="id" href="/p/{{.ID}}" target="_blank">{{.ID}}</a></td>
-      {{if $.User.IsAdmin}}<td class="owner">{{.Owner}}</td>{{end}}
+      <td class="owner">{{if eq .Owner $.User.Username}}—{{else}}{{.Owner}}{{end}}</td>
       <td>{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</td>
       <td>{{if .Filename.Valid}}file{{else}}text{{end}}</td>
       <td>{{if .FileSize.Valid}}{{fmtSize .FileSize.Int64}}{{else}}—{{end}}</td>

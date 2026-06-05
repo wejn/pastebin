@@ -180,9 +180,10 @@ func (s *Store) GetOwned(id, owner string) (*Paste, error) {
 }
 
 type ListParams struct {
-	Owner  string // empty = all (admin)
-	Limit  int
-	Offset int
+	Owner      string // empty = all (admin)
+	SharedWith string // show pastes owned by OR shared with this user
+	Limit      int
+	Offset     int
 }
 
 type PasteRow struct {
@@ -202,17 +203,24 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 	if p.Limit == 0 {
 		p.Limit = 50
 	}
-	var rows *sql.Rows
-	var err error
-	q := `
+	base := `
 		SELECT p.id, p.owner, p.title, p.filename, p.content_type, p.file_size,
 		       p.public, p.expires_at, p.created_at,
 		       (SELECT COUNT(*) FROM paste_shares WHERE paste_id = p.id) AS share_count
 		FROM pastes p`
-	if p.Owner == "" {
-		rows, err = s.db.Query(q+` ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Limit, p.Offset)
-	} else {
-		rows, err = s.db.Query(q+` WHERE p.owner=? ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Owner, p.Limit, p.Offset)
+	var rows *sql.Rows
+	var err error
+	switch {
+	case p.Owner == "" && p.SharedWith == "":
+		rows, err = s.db.Query(base+` ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Limit, p.Offset)
+	case p.SharedWith != "":
+		rows, err = s.db.Query(base+`
+			WHERE p.owner=?
+			   OR EXISTS (SELECT 1 FROM paste_shares WHERE paste_id=p.id AND username=?)
+			ORDER BY p.created_at DESC LIMIT ? OFFSET ?`,
+			p.SharedWith, p.SharedWith, p.Limit, p.Offset)
+	default:
+		rows, err = s.db.Query(base+` WHERE p.owner=? ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Owner, p.Limit, p.Offset)
 	}
 	if err != nil {
 		return nil, err
