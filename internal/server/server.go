@@ -604,12 +604,21 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Type", ct)
 
 		looksLikeBinary := isBinaryType(ct)
 		if looksLikeBinary && paste.Filename.Valid {
 			looksLikeBinary = !isTextExtension(paste.Filename.String)
 		}
+
+		// Normalize text-like application/* types to text/plain so browsers
+		// render inline rather than downloading. Only affects the response
+		// headers — stored content-type is unchanged.
+		serveCT := ct
+		if !looksLikeBinary && !strings.HasPrefix(strings.ToLower(ct), "text/") {
+			serveCT = "text/plain; charset=utf-8"
+		}
+
+		w.Header().Set("Content-Type", serveCT)
 		if looksLikeBinary {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
 		} else {
