@@ -450,6 +450,9 @@ function selectedManageable() {
   return selectedRows().filter(r => r.dataset.manage === 'true');
 }
 function updateBulkBar() {
+  document.querySelectorAll('.row-cb').forEach(cb => {
+    cb.closest('tr').classList.toggle('selected', cb.checked);
+  });
   const n = selectedRows().length;
   document.getElementById('bulk-count').textContent = n + ' selected';
   document.getElementById('bulk-bar').classList.toggle('visible', n > 0);
@@ -601,6 +604,7 @@ document.addEventListener('click', () => {
   document.querySelectorAll('.dot-menu.open').forEach(m => m.classList.remove('open'));
 });
 
+document.addEventListener('DOMContentLoaded', updateBulkBar);
 function toggleTheme() {
   var isLight = document.documentElement.classList.toggle('light');
   document.cookie = 'pbin_theme=' + (isLight?'light':'dark') + ';path=/;max-age=31536000;samesite=lax';
