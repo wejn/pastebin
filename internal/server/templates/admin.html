@@ -199,8 +199,9 @@ body.card-select-mode .card-list{padding-bottom:180px}
     {{if gt .Page 1}}<a href="/admin?page={{sub1 .Page}}">&larr; prev</a>{{else}}<a class="disabled">&larr; prev</a>{{end}}
     <span class="pagination-info">Page</span>
     <select onchange="location.href='/admin?page='+this.value" title="jump to page">
-      {{range pageRange .TotalPages}}<option value="{{.}}"{{if eq . $.Page}} selected{{end}}>{{.}} / {{$.TotalPages}}</option>{{end}}
+      {{range pageRange .TotalPages}}<option value="{{.}}"{{if eq . $.Page}} selected{{end}}>{{.}}</option>{{end}}
     </select>
+    <span class="pagination-info">/ {{.TotalPages}}</span>
     {{if .HasMore}}<a href="/admin?page={{add1 .Page}}">next &rarr;</a>{{else}}<a class="disabled">next &rarr;</a>{{end}}
     {{if or .HasMore (gt .Page 1)}}<a href="/admin?all=1">load all</a>{{end}}
   </div>
@@ -433,8 +434,9 @@ body.card-select-mode .card-list{padding-bottom:180px}
     {{if gt .Page 1}}<a href="/admin?page={{sub1 .Page}}">&larr; prev</a>{{else}}<a class="disabled">&larr; prev</a>{{end}}
     <span class="pagination-info">Page</span>
     <select onchange="location.href='/admin?page='+this.value" title="jump to page">
-      {{range pageRange .TotalPages}}<option value="{{.}}"{{if eq . $.Page}} selected{{end}}>{{.}} / {{$.TotalPages}}</option>{{end}}
+      {{range pageRange .TotalPages}}<option value="{{.}}"{{if eq . $.Page}} selected{{end}}>{{.}}</option>{{end}}
     </select>
+    <span class="pagination-info">/ {{.TotalPages}}</span>
     {{if .HasMore}}<a href="/admin?page={{add1 .Page}}">next &rarr;</a>{{else}}<a class="disabled">next &rarr;</a>{{end}}
     {{if or .HasMore (gt .Page 1)}}<a href="/admin?all=1">load all</a>{{end}}
   </div>
