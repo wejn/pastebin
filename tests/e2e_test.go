@@ -222,7 +222,9 @@ func TestPasteGet_AccessControl(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create expired paste: %v", err)
 		}
-		resp := h.get(aliceSession, "/p/expiredpaste")
+		// Use no auth — it's public but expired, so should 404.
+		// (Admin bypasses expiry check intentionally, so don't test with alice.)
+		resp := h.get(nil, "/p/expiredpaste")
 		defer resp.Body.Close()
 		h.assertStatus(resp, http.StatusNotFound)
 	})
