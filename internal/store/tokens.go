@@ -147,6 +147,8 @@ func (s *TokenStore) Revoke(id int64, owner string, isAdmin bool) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	// Clear attribution on pastes that referenced this token
+	s.db.Exec(`UPDATE pastes SET source_token_id=NULL WHERE source_token_id=?`, id)
 	return nil
 }
 

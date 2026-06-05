@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -72,12 +73,11 @@ func migrate(d *sql.DB) error {
 
 	// Additive migrations — safe to run repeatedly (ALTER TABLE ignores duplicate column error).
 	for _, stmt := range []string{
-		`ALTER TABLE pastes ADD COLUMN source_token_id INTEGER REFERENCES tokens(id) ON DELETE SET NULL`,
+		`ALTER TABLE pastes ADD COLUMN source_token_id INTEGER`,
 	} {
 		if _, err := d.Exec(stmt); err != nil {
-			// Ignore "duplicate column" error — means migration already ran.
 			if !isDuplicateColumn(err) {
-				return fmt.Errorf("migration: %w", err)
+				return fmt.Errorf("migration %q: %w", stmt, err)
 			}
 		}
 	}
@@ -85,18 +85,12 @@ func migrate(d *sql.DB) error {
 }
 
 func isDuplicateColumn(err error) bool {
-	return err != nil && (contains(err.Error(), "duplicate column") || contains(err.Error(), "already exists"))
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (s == sub || len(s) > 0 && containsStr(s, sub))
-}
-
-func containsStr(s, sub string) bool {
-	for i := 0; i <= len(s)-len(sub); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
+	if err == nil {
+		return false
 	}
-	return false
+	msg := err.Error()
+	return strings.Contains(msg, "duplicate column") ||
+		strings.Contains(msg, "already exists") ||
+		strings.Contains(msg, "duplicate column name")
 }
+
