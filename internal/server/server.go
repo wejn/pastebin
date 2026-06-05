@@ -262,14 +262,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		f.Close()
 		filePath = dest
 		filename = mh.Filename
-		contentType = mh.Header.Get("Content-Type")
-		if contentType == "" || contentType == "application/octet-stream" {
-			if ct := mime.TypeByExtension(ext); ct != "" {
-				contentType = ct
-			} else {
-				contentType = "application/octet-stream"
-			}
-		}
+		contentType = resolveContentType(mh.Header.Get("Content-Type"), mh.Filename, dest)
 		fileSize = mh.Size
 
 	case bodyText != "":
@@ -372,14 +365,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		f.Close()
 		filePath = dest
 		filename = mh.Filename
-		contentType = mh.Header.Get("Content-Type")
-		if contentType == "" || contentType == "application/octet-stream" {
-			if ct := mime.TypeByExtension(ext); ct != "" {
-				contentType = ct
-			} else {
-				contentType = "application/octet-stream"
-			}
-		}
+		contentType = resolveContentType(mh.Header.Get("Content-Type"), mh.Filename, dest)
 		fileSize = mh.Size
 
 	case bodyText != "":
@@ -1277,6 +1263,32 @@ func isPrintableText(s string) bool {
 		}
 	}
 	return float64(nonPrintable)/float64(len(s)) < 0.05
+}
+
+// resolveContentType determines the best content-type for an uploaded file.
+// It prefers the client-supplied ct, falls back to mime-by-extension, then
+// sniffs up to 512 bytes to distinguish text from binary.
+func resolveContentType(ct, filename, filePath string) string {
+	if ct != "" && ct != "application/octet-stream" {
+		return ct
+	}
+	if ext := filepath.Ext(filename); ext != "" {
+		if guessed := mime.TypeByExtension(ext); guessed != "" && guessed != "application/octet-stream" {
+			return guessed
+		}
+	}
+	// Sniff file content
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "application/octet-stream"
+	}
+	defer f.Close()
+	buf := make([]byte, 512)
+	n, _ := f.Read(buf)
+	if n > 0 && isPrintableText(string(buf[:n])) {
+		return "text/plain; charset=utf-8"
+	}
+	return "application/octet-stream"
 }
 
 // hexDump reads up to hexDumpLimit bytes from a file and returns xxd-style output.

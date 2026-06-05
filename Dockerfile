@@ -12,7 +12,7 @@ RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /pbin ./cmd/pbin
 # Runtime: scratch + ca-certs (for any outbound TLS if needed)
 FROM alpine:3.19
 
-RUN apk add --no-cache ca-certificates tzdata && \
+RUN apk add --no-cache ca-certificates tzdata mailcap && \
     adduser -D -u 1000 pbin
 
 COPY --from=build /pbin /usr/local/bin/pbin

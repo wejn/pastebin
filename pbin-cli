@@ -69,11 +69,11 @@ def _encode_field(name, value):
     ).encode()
 
 
-def _encode_file(name, filename, data):
+def _encode_file(name, filename, data, content_type="application/octet-stream"):
     header = (
         f"--{BOUNDARY}\r\n"
         f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
-        f"Content-Type: application/octet-stream\r\n\r\n"
+        f"Content-Type: {content_type}\r\n\r\n"
     ).encode()
     return header + data + b"\r\n"
 
@@ -81,7 +81,7 @@ def _encode_file(name, filename, data):
 def multipart_body(fields, file_tuple=None):
     """Build a multipart/form-data body.
     fields: dict of str->str
-    file_tuple: (field_name, filename, bytes) or None
+    file_tuple: (field_name, filename, bytes[, content_type]) or None
     Returns (body_bytes, content_type_header)
     """
     parts = []
@@ -133,6 +133,31 @@ def die(msg, code=1):
 
 
 # ---------------------------------------------------------------------------
+# Content-type helpers
+# ---------------------------------------------------------------------------
+
+import mimetypes
+
+def _is_binary(data):
+    """Return True if data looks binary (same heuristic as server's isPrintableText)."""
+    if not data:
+        return False
+    sample = data[:512]
+    non_printable = sum(
+        1 for b in sample
+        if b < 0x08 or (0x0e <= b < 0x20 and b != 0x1b)
+    )
+    return non_printable / len(sample) >= 0.05
+
+def guess_content_type(filename, data):
+    """Guess MIME type: try extension first, then sniff bytes."""
+    ct, _ = mimetypes.guess_type(filename)
+    if ct and ct != "application/octet-stream":
+        return ct
+    return "application/octet-stream" if _is_binary(data) else "text/plain; charset=utf-8"
+
+
+# ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
 
@@ -151,7 +176,8 @@ def cmd_create(args, url, token):
         if not path.exists():
             die(f"file not found: {args.file}")
         data = path.read_bytes()
-        body, ct = multipart_body(fields, ("file", path.name, data))
+        ct_part = guess_content_type(path.name, data)
+        body, ct = multipart_body(fields, ("file", path.name, data, ct_part))
     else:
         # stdin
         if sys.stdin.isatty() and not args.file:
@@ -159,9 +185,8 @@ def cmd_create(args, url, token):
         data = sys.stdin.buffer.read()
         if not data:
             die("no input")
-        body, ct = multipart_body(fields, ("file", "stdin.txt", data))
-
-    status, resp = api_request("POST", f"{url}/api/paste", token, body, ct)
+        ct_part = "application/octet-stream" if _is_binary(data) else "text/plain; charset=utf-8"
+        body, ct = multipart_body(fields, ("file", "stdin.txt", data, ct_part))
     if status != 200:
         die(f"server error {status}: {resp.get('error', resp)}")
 
@@ -185,14 +210,16 @@ def cmd_inbox(args, url, inbox_token):
         if not path.exists():
             die(f"file not found: {args.file}")
         data = path.read_bytes()
-        body, ct = multipart_body(fields, ("file", path.name, data))
+        ct_part = guess_content_type(path.name, data)
+        body, ct = multipart_body(fields, ("file", path.name, data, ct_part))
     else:
         if sys.stdin.isatty() and not args.file:
             die("provide a file or pipe data via stdin")
         data = sys.stdin.buffer.read()
         if not data:
             die("no input")
-        body, ct = multipart_body(fields, ("file", "stdin.txt", data))
+        ct_part = "application/octet-stream" if _is_binary(data) else "text/plain; charset=utf-8"
+        body, ct = multipart_body(fields, ("file", "stdin.txt", data, ct_part))
 
     status, resp = api_request_noauth("POST", f"{url}/inbox/{inbox_token}", body, ct)
     if status != 200:
