@@ -151,24 +151,29 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	body := r.FormValue("body")
+
 	pasteID := newID()
+	bucket := filepath.Join(s.cfg.UploadsDir, pasteID[:2])
+	if err := os.MkdirAll(bucket, 0755); err != nil {
+		jsonErr(w, http.StatusInternalServerError, "cannot create upload dir")
+		return
+	}
+
 	var filePath, filename, contentType string
 	var fileSize int64
 
-	mf, mh, err := r.FormFile("file")
-	if err == nil {
+	mf, mh, merr := r.FormFile("file")
+	bodyText := r.FormValue("body")
+
+	switch {
+	case merr == nil:
+		// File upload
 		defer mf.Close()
 		if mh.Size > s.cfg.MaxFileSize {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
 			return
 		}
 		ext := filepath.Ext(mh.Filename)
-		bucket := filepath.Join(s.cfg.UploadsDir, pasteID[:2])
-		if err := os.MkdirAll(bucket, 0755); err != nil {
-			jsonErr(w, http.StatusInternalServerError, "cannot create upload dir")
-			return
-		}
 		dest := filepath.Join(bucket, pasteID+ext)
 		f, err := os.Create(dest)
 		if err != nil {
@@ -193,9 +198,31 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		fileSize = mh.Size
-	}
 
-	if body == "" && filePath == "" {
+	case bodyText != "":
+		// Text/body upload — write to disk, detect content type from bytes
+		data := []byte(bodyText)
+		if int64(len(data)) > s.cfg.MaxFileSize {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
+			return
+		}
+		ext := ".txt"
+		if !isPrintableText(bodyText) {
+			ext = ".bin"
+			contentType = "application/octet-stream"
+		} else {
+			contentType = "text/plain; charset=utf-8"
+		}
+		dest := filepath.Join(bucket, pasteID+ext)
+		if err := os.WriteFile(dest, data, 0644); err != nil {
+			jsonErr(w, http.StatusInternalServerError, "cannot store file")
+			return
+		}
+		filePath = dest
+		filename = pasteID + ext
+		fileSize = int64(len(data))
+
+	default:
 		jsonErr(w, http.StatusUnprocessableEntity, "provide body or file")
 		return
 	}
@@ -204,7 +231,6 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		ID:          pasteID,
 		Owner:       user.Username,
 		Title:       strings.TrimSpace(r.FormValue("title")),
-		Body:        body,
 		Filename:    filename,
 		ContentType: contentType,
 		FilePath:    filePath,
@@ -323,13 +349,15 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
 			paste.IsHexDump = true
 		}
-	}
-
-	// If body looks binary, hex-dump it instead of rendering as text.
-	if paste.Body.Valid && paste.Body.String != "" && !isPrintableText(paste.Body.String) {
-		paste.FileContent = sql.NullString{String: hexDumpBytes([]byte(paste.Body.String)), Valid: true}
-		paste.IsHexDump = true
-		paste.IsBinaryBody = true
+	} else if paste.Body.Valid && paste.Body.String != "" {
+		// Legacy: old paste stored in body column rather than on disk.
+		if isPrintableText(paste.Body.String) {
+			paste.FileContent = sql.NullString{String: paste.Body.String, Valid: true}
+		} else {
+			paste.FileContent = sql.NullString{String: hexDumpBytes([]byte(paste.Body.String)), Valid: true}
+			paste.IsHexDump = true
+			paste.IsBinaryBody = true
+		}
 	}
 
 	// Build view context — visibility/sharing info only shown to owner or admin.
@@ -417,15 +445,26 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !paste.FilePath.Valid {
-		// No file — offer the text body as a download
-		if paste.Body.Valid {
-			name := paste.ID + ".txt"
-			if paste.Title.Valid && paste.Title.String != "" {
-				name = paste.Title.String + ".txt"
+		// Legacy: body-column paste
+		if paste.Body.Valid && paste.Body.String != "" {
+			data := []byte(paste.Body.String)
+			if isPrintableText(paste.Body.String) {
+				name := paste.ID + ".txt"
+				if paste.Title.Valid && paste.Title.String != "" {
+					name = paste.Title.String + ".txt"
+				}
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+			} else {
+				name := paste.ID + ".bin"
+				if paste.Title.Valid && paste.Title.String != "" {
+					name = paste.Title.String + ".bin"
+				}
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
 			}
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
-			w.Write([]byte(paste.Body.String))
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.Write(data)
 			return
 		}
 		http.Error(w, "no file", http.StatusNotFound)
