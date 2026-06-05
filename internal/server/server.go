@@ -540,9 +540,10 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Text body takes priority
+	// Text body takes priority (legacy body-column pastes)
 	if paste.Body.Valid && paste.Body.String != "" {
 		data := []byte(paste.Body.String)
+		w.Header().Set("Content-Security-Policy", "sandbox")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if isPrintableText(paste.Body.String) {
 			name := paste.ID + ".txt"
@@ -564,7 +565,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// File — serve with security-appropriate headers
+	// File — sandbox everything, disposition based on whether it renders inline
 	if paste.FilePath.Valid {
 		ct := "application/octet-stream"
 		if paste.ContentType.Valid && paste.ContentType.String != "" {
@@ -581,22 +582,14 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		}
 		defer f.Close()
 
+		w.Header().Set("Content-Security-Policy", "sandbox")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", ct)
 
-		switch rawContentPolicy(ct) {
-		case rawPolicyInline:
-			// Safe to render inline (images, PDF)
-			w.Header().Set("Content-Security-Policy", "sandbox")
-			w.Header().Set("Content-Type", ct)
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
-		case rawPolicyPlain:
-			// Executable as markup — force plain text
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
-		case rawPolicyAttachment:
-			// Binary — force download
-			w.Header().Set("Content-Type", "application/octet-stream")
+		if isBinaryType(ct) {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+		} else {
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
 		}
 
 		if paste.FileSize.Valid {
@@ -1058,46 +1051,22 @@ func hexDumpBytes(data []byte) string {
 	return sb.String()
 }
 
-type rawPolicy int
-
-const (
-	rawPolicyInline     rawPolicy = iota // render inline, with CSP sandbox
-	rawPolicyPlain                       // force text/plain (HTML, SVG, XML)
-	rawPolicyAttachment                  // force download (binary)
-)
-
-// rawContentPolicy determines how a content type should be served on /raw.
-func rawContentPolicy(ct string) rawPolicy {
+// isBinaryType returns true for content types that should force a download
+// rather than inline display on /raw. Text, images, PDF render inline under CSP sandbox.
+func isBinaryType(ct string) bool {
 	t := strings.ToLower(ct)
 	if i := strings.Index(t, ";"); i >= 0 {
 		t = strings.TrimSpace(t[:i])
 	}
-	// Safe to render inline — browser can display but can't execute scripts
-	// under CSP sandbox
-	if strings.HasPrefix(t, "image/") && t != "image/svg+xml" {
-		return rawPolicyInline
+	if strings.HasPrefix(t, "text/") ||
+		strings.HasPrefix(t, "image/") ||
+		t == "application/pdf" ||
+		t == "application/json" ||
+		t == "application/xml" ||
+		t == "application/javascript" {
+		return false
 	}
-	if t == "application/pdf" {
-		return rawPolicyInline
-	}
-	// Executable as markup — must be forced to plain text
-	dangerous := map[string]bool{
-		"text/html":                true,
-		"application/xhtml+xml":   true,
-		"image/svg+xml":            true,
-		"text/xml":                 true,
-		"application/xml":          true,
-		"application/javascript":   true,
-		"text/javascript":          true,
-	}
-	if dangerous[t] {
-		return rawPolicyPlain
-	}
-	// Text types serve as plain text anyway
-	if strings.HasPrefix(t, "text/") {
-		return rawPolicyInline
-	}
-	return rawPolicyAttachment
+	return true
 }
 
 // isTextContent returns true for content types / filenames that should be rendered inline as text.
