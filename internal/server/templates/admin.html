@@ -158,7 +158,7 @@ tr.row-expired td{opacity:.55}
     {{if gt .Page 1}}<a href="/admin?page={{sub1 .Page}}">&larr; prev</a>{{end}}
     <span>page {{.Page}}</span>
     {{if .HasMore}}<a href="/admin?page={{add1 .Page}}">next &rarr;</a>{{end}}
-    {{if or .HasMore (gt .Page 1)}}<a href="/admin?all=1">load all for bulk ops</a>{{end}}
+    {{if or .HasMore (gt .Page 1)}}<a href="/admin?all=1">load all</a>{{end}}
   </div>
   {{else}}
   <div class="all-banner{{if .Capped}} capped{{end}}">

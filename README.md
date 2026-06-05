@@ -20,6 +20,7 @@ internal/
   db/              SQLite connection, schema migration (runs on every start)
   store/           Paste CRUD (store.go), token management (tokens.go)
   server/          HTTP handlers, templates (embedded via embed.FS)
+                   static/ — embedded static assets (fflate.min.js)
 ```
 
 **No framework.** Routes are registered directly on `http.ServeMux` (Go 1.22 pattern syntax). Templates are `html/template` embedded in the binary at compile time.
@@ -130,7 +131,7 @@ Same fields as `POST /api/paste` except `public` (always private). Token is in t
 
 ### CLI
 
-`pbin-cli` is a Python 3 script with no third-party dependencies (stdlib only).
+`pbin-cli` is a Python 3 script with no third-party dependencies (stdlib only). Content-type is detected automatically: named files use extension lookup, stdin is sniffed from the first 512 bytes.
 
 ```sh
 # Install
@@ -172,7 +173,7 @@ If only `PBIN_INBOX_TOKEN` is set (no `PBIN_TOKEN`), the CLI operates in inbox-o
 | URL | Notes |
 |---|---|
 | `/p/:id` | Rendered view. Private pastes require session or API token. |
-| `/p/:id/raw` | Inline or download depending on type. See security section. |
+| `/p/:id/raw` | Inline when possible, download for binary. See security section. |
 | `/p/:id/download` | Forced download (`Content-Disposition: attachment`). |
 
 Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index.
@@ -186,9 +187,12 @@ All `/p/:id/raw` responses include:
 - `Content-Security-Policy: sandbox; default-src 'none'; img-src data:` — document is isolated from the main origin; scripts cannot execute; no outbound network requests (prevents IP leakage via remote images); inline data-URI images are allowed
 - `X-Content-Type-Options: nosniff` — browser cannot promote content type via sniffing
 
-Disposition on `/raw`:
-- Text, images, PDF, JSON, XML, JS → `inline` (rendered by browser, inert under CSP)
+Disposition and content-type normalisation on `/raw`:
+- `text/*`, `image/*`, PDF, JSON, XML → served with original type, `inline`
+- Other text-like types (`application/x-ruby`, `application/x-sh`, etc.) → served as `text/plain`, `inline`
 - Everything else → `attachment` (forced download)
+
+The CSP sandbox means even `text/html` and `image/svg+xml` pastes render inertly — no scripts execute and no resources load from external origins.
 
 ---
 
@@ -202,6 +206,15 @@ Disposition on `/raw`:
 - Shared pastes from other users appear in the list (controls hidden for non-owners)
 - Collapsible upload form with drag & drop and clipboard paste (`^V`)
 - Inbox URLs shown blurred (reveal on hover)
+- Responsive: table layout on desktop, card layout on mobile with three-dot menu for less-common actions
+
+**Bulk operations (desktop):** click "load all" to load up to 500 pastes (capped with a warning if exceeded). Select rows with checkboxes, then use the sticky toolbar to:
+- Delete selected
+- Make public / make private
+- Share with / unshare from a user (dropdown of available users)
+- Download as zip (assembled client-side, no compression)
+
+The toolbar shows live progress (`x/y`) and stays visible while scrolling.
 
 `/admin/tokens` — create and revoke tokens.
 
