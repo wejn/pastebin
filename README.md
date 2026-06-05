@@ -130,23 +130,36 @@ Same fields as `POST /api/paste` except `public` (always private). Token is in t
 
 ### CLI
 
+`pbin-cli` is a Python 3 script with no third-party dependencies (stdlib only).
+
 ```sh
 # Install
-cp pbin /usr/local/bin/pbin
+cp pbin-cli /usr/local/bin/pbin
 chmod +x /usr/local/bin/pbin
+
+# Configure
 mkdir -p ~/.config/pbin
 cat > ~/.config/pbin/rc <<'EOF'
 PBIN_URL=https://paste.example.com
 PBIN_TOKEN=your-api-token
 EOF
+# or use env vars: PBIN_URL, PBIN_TOKEN, PBIN_RC (custom rc path)
 
-# Usage
+# Upload
 echo "hello" | pbin                    # paste stdin
-pbin file.txt                          # paste file
+pbin file.txt                          # paste a file
 pbin -t "title" -p file.txt            # titled, public
 pbin -x 7 file.txt                     # expires in 7 days
+pbin --id-only file.txt                # print only the paste ID
 git diff | pbin -t "current diff"
-pbin -d abc12345                       # delete
+
+# Delete
+pbin -d abc12345
+
+# Sharing
+pbin share abc12345                    # list who has access
+pbin share abc12345 -a bob             # grant bob access
+pbin share abc12345 -r bob             # revoke bob's access
 ```
 
 ---

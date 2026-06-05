@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""pbin — CLI client for a pbin server.
+
+Config file: ~/.config/pbin/rc  (or $PBIN_RC)
+  PBIN_URL=https://paste.example.com
+  PBIN_TOKEN=your-api-token
+
+Dependencies: Python 3.6+, stdlib only.
+"""
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+def load_config():
+    rc_path = os.environ.get("PBIN_RC") or Path.home() / ".config" / "pbin" / "rc"
+    cfg = {}
+    try:
+        with open(rc_path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" in line:
+                    k, _, v = line.partition("=")
+                    cfg[k.strip()] = v.strip()
+    except FileNotFoundError:
+        pass
+
+    url   = os.environ.get("PBIN_URL")   or cfg.get("PBIN_URL")   or ""
+    token = os.environ.get("PBIN_TOKEN") or cfg.get("PBIN_TOKEN") or ""
+    return url.rstrip("/"), token
+
+
+def require_config(url, token):
+    missing = []
+    if not url:
+        missing.append("PBIN_URL")
+    if not token:
+        missing.append("PBIN_TOKEN")
+    if missing:
+        die(f"missing config: {', '.join(missing)}\n"
+            f"Set in ~/.config/pbin/rc or as environment variables.")
+
+
+# ---------------------------------------------------------------------------
+# HTTP helpers (stdlib only, multipart by hand)
+# ---------------------------------------------------------------------------
+
+BOUNDARY = "----PbinFormBoundary7MA4YWxkTrZu0gW"
+
+
+def _encode_field(name, value):
+    return (
+        f"--{BOUNDARY}\r\n"
+        f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+        f"{value}\r\n"
+    ).encode()
+
+
+def _encode_file(name, filename, data):
+    header = (
+        f"--{BOUNDARY}\r\n"
+        f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+        f"Content-Type: application/octet-stream\r\n\r\n"
+    ).encode()
+    return header + data + b"\r\n"
+
+
+def multipart_body(fields, file_tuple=None):
+    """Build a multipart/form-data body.
+    fields: dict of str->str
+    file_tuple: (field_name, filename, bytes) or None
+    Returns (body_bytes, content_type_header)
+    """
+    parts = []
+    for k, v in fields.items():
+        parts.append(_encode_field(k, v))
+    if file_tuple:
+        parts.append(_encode_file(*file_tuple))
+    parts.append(f"--{BOUNDARY}--\r\n".encode())
+    body = b"".join(parts)
+    ct = f"multipart/form-data; boundary={BOUNDARY}"
+    return body, ct
+
+
+def api_request(method, url, token, body=None, content_type=None):
+    headers = {"Authorization": f"Bearer {token}"}
+    if content_type:
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        try:
+            payload = json.loads(e.read())
+        except Exception:
+            payload = {"error": e.reason}
+        return e.code, payload
+
+
+def die(msg, code=1):
+    print(f"pbin: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+def cmd_create(args, url, token):
+    fields = {}
+    if args.title:
+        fields["title"] = args.title
+    if args.public:
+        fields["public"] = "true"
+    if args.ttl:
+        fields["ttl_days"] = str(args.ttl)
+
+    # Determine source: file argument, stdin
+    if args.file and args.file != "-":
+        path = Path(args.file)
+        if not path.exists():
+            die(f"file not found: {args.file}")
+        data = path.read_bytes()
+        body, ct = multipart_body(fields, ("file", path.name, data))
+    else:
+        # stdin
+        if sys.stdin.isatty() and not args.file:
+            die("provide a file or pipe data via stdin")
+        data = sys.stdin.buffer.read()
+        if not data:
+            die("no input")
+        body, ct = multipart_body(fields, ("file", "stdin.txt", data))
+
+    status, resp = api_request("POST", f"{url}/api/paste", token, body, ct)
+    if status != 200:
+        die(f"server error {status}: {resp.get('error', resp)}")
+
+    paste_url = resp.get("url", "")
+    paste_id  = resp.get("id", "")
+    if args.id_only:
+        print(paste_id)
+    else:
+        print(paste_url)
+
+
+def cmd_delete(args, url, token):
+    status, resp = api_request("DELETE", f"{url}/api/paste/{args.id}", token)
+    if status != 200:
+        die(f"server error {status}: {resp.get('error', resp)}")
+    print(f"deleted {args.id}")
+
+
+def cmd_share_list(args, url, token):
+    status, resp = api_request("GET", f"{url}/api/paste/{args.id}/share", token)
+    if status != 200:
+        die(f"server error {status}: {resp.get('error', resp)}")
+    users = resp.get("shared_with", [])
+    if users:
+        for u in users:
+            print(u)
+    else:
+        print("(not shared with anyone)")
+
+
+def cmd_share_add(args, url, token):
+    fields = urllib.parse.urlencode({"username": args.username}).encode()
+    req_url = f"{url}/api/paste/{args.id}/share"
+    status, resp = api_request("POST", req_url, token, fields,
+                                "application/x-www-form-urlencoded")
+    if status != 200:
+        die(f"server error {status}: {resp.get('error', resp)}")
+    print(f"shared {args.id} with {args.username}")
+
+
+def cmd_share_remove(args, url, token):
+    status, resp = api_request(
+        "DELETE", f"{url}/api/paste/{args.id}/share/{args.username}", token)
+    if status != 200:
+        die(f"server error {status}: {resp.get('error', resp)}")
+    print(f"revoked {args.username} from {args.id}")
+
+
+# ---------------------------------------------------------------------------
+# Argument parser
+# ---------------------------------------------------------------------------
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="pbin",
+        description="CLI client for pbin.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+examples:
+  echo "hello" | pbin                    paste stdin
+  pbin file.txt                          paste a file
+  pbin -t "my title" -p file.txt         titled, public
+  pbin -x 7 file.txt                     expires in 7 days
+  pbin --id-only file.txt                print only the paste ID
+  pbin -d abc12345                       delete a paste
+  pbin share abc12345                    list who has access
+  pbin share abc12345 -a bob             grant bob access
+  pbin share abc12345 -r bob             revoke bob's access
+
+config (~/.config/pbin/rc):
+  PBIN_URL=https://paste.example.com
+  PBIN_TOKEN=your-api-token
+        """,
+    )
+
+    # Upload (default action)
+    p.add_argument("file", nargs="?", metavar="FILE",
+                   help="file to upload (omit or - for stdin)")
+    p.add_argument("-t", "--title", metavar="TITLE", help="paste title")
+    p.add_argument("-p", "--public", action="store_true", help="make paste public")
+    p.add_argument("-x", "--ttl", metavar="DAYS", type=int,
+                   help="expire after N days")
+    p.add_argument("--id-only", action="store_true",
+                   help="print only the paste ID, not the full URL")
+
+    # Delete
+    p.add_argument("-d", "--delete", metavar="ID", dest="delete_id",
+                   help="delete a paste by ID")
+
+    # Share subcommand
+    sub = p.add_subparsers(dest="subcommand")
+    sh = sub.add_parser("share", help="manage paste sharing")
+    sh.add_argument("id", help="paste ID")
+    sh.add_argument("-a", "--add", metavar="USER", dest="add_user",
+                    help="grant access to USER")
+    sh.add_argument("-r", "--remove", metavar="USER", dest="remove_user",
+                    help="revoke access from USER")
+
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+    url, token = load_config()
+
+    if args.subcommand == "share":
+        require_config(url, token)
+        if args.add_user:
+            args.username = args.add_user
+            cmd_share_add(args, url, token)
+        elif args.remove_user:
+            args.username = args.remove_user
+            cmd_share_remove(args, url, token)
+        else:
+            cmd_share_list(args, url, token)
+        return
+
+    if args.delete_id:
+        require_config(url, token)
+        args.id = args.delete_id
+        cmd_delete(args, url, token)
+        return
+
+    # Default: create
+    require_config(url, token)
+    cmd_create(args, url, token)
+
+
+if __name__ == "__main__":
+    main()
