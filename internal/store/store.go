@@ -195,6 +195,7 @@ type PasteRow struct {
 	Public      bool
 	ExpiresAt   sql.NullString
 	CreatedAt   string
+	ShareCount  int
 }
 
 func (s *Store) List(p ListParams) ([]PasteRow, error) {
@@ -203,16 +204,15 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 	}
 	var rows *sql.Rows
 	var err error
+	q := `
+		SELECT p.id, p.owner, p.title, p.filename, p.content_type, p.file_size,
+		       p.public, p.expires_at, p.created_at,
+		       (SELECT COUNT(*) FROM paste_shares WHERE paste_id = p.id) AS share_count
+		FROM pastes p`
 	if p.Owner == "" {
-		rows, err = s.db.Query(`
-			SELECT id, owner, title, filename, content_type, file_size, public, expires_at, created_at
-			FROM pastes ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-			p.Limit, p.Offset)
+		rows, err = s.db.Query(q+` ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Limit, p.Offset)
 	} else {
-		rows, err = s.db.Query(`
-			SELECT id, owner, title, filename, content_type, file_size, public, expires_at, created_at
-			FROM pastes WHERE owner=? ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-			p.Owner, p.Limit, p.Offset)
+		rows, err = s.db.Query(q+` WHERE p.owner=? ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Owner, p.Limit, p.Offset)
 	}
 	if err != nil {
 		return nil, err
@@ -224,7 +224,7 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 		var r PasteRow
 		var pub int
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Title, &r.Filename, &r.ContentType,
-			&r.FileSize, &pub, &r.ExpiresAt, &r.CreatedAt); err != nil {
+			&r.FileSize, &pub, &r.ExpiresAt, &r.CreatedAt, &r.ShareCount); err != nil {
 			return nil, err
 		}
 		r.Public = pub == 1

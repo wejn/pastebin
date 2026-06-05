@@ -8,7 +8,8 @@
 :root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:"Berkeley Mono","Fira Code",ui-monospace,monospace}
 body{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;min-height:100vh}
 header{padding:16px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
-.logo{font-family:var(--mono);font-size:14px;color:var(--accent)}
+.logo{font-family:var(--mono);font-size:14px;color:var(--accent);text-decoration:none}
+.logo:hover{opacity:.8}
 .meta{font-size:12px;color:var(--muted)}
 .meta span+span::before{content:" · "}
 main{max-width:900px;margin:0 auto;padding:32px 24px}
@@ -21,7 +22,7 @@ pre{background:var(--surface);border:1px solid var(--border);border-radius:6px;p
 .file-meta .file-icon{font-size:18px}
 .file-meta .file-name{color:var(--text)}
 footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted);font-family:var(--mono)}
-.badge{display:inline-block;font-size:10px;font-family:var(--mono);padding:2px 7px;border-radius:3px;border:1px solid}
+.badge{display:inline-block;font-size:10px;font-family:var(--mono);padding:2px 7px;border-radius:3px;border:1px solid;text-decoration:none}
 .badge.public{color:var(--accent);border-color:var(--accent)}
 .badge.private{color:var(--muted);border-color:var(--border)}
 .badge.shared{color:#7eb8f7;border-color:#7eb8f7}
@@ -29,14 +30,14 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
 </head>
 <body>
 <header>
-  <span class="logo">pb</span>
+  {{if .IsOwner}}<a class="logo" href="/admin">pb</a>{{else}}<span class="logo">pb</span>{{end}}
   <span class="meta">
     <span>{{.ID}}</span>
     <span>{{fmtTime .CreatedAt}} UTC</span>
     {{if .ExpiresAt.Valid}}<span>expires {{.ExpiresAt.String | fmtTime}}</span>{{end}}
     {{if .IsOwner}}
-      {{if .Public}}<span class="badge public">public</span>{{else}}<span class="badge private">private</span>{{end}}
-      {{if .SharedWith}}<span class="badge shared">shared with {{range $i, $u := .SharedWith}}{{if $i}}, {{end}}{{$u}}{{end}}</span>{{end}}
+      {{if .Public}}<a class="badge public" href="/admin/paste/{{.ID}}/share">public</a>{{else}}<a class="badge private" href="/admin/paste/{{.ID}}/share">private</a>{{end}}
+      {{if .SharedWith}}<a class="badge shared" href="/admin/paste/{{.ID}}/share">shared with {{range $i, $u := .SharedWith}}{{if $i}}, {{end}}{{$u}}{{end}}</a>{{end}}
     {{end}}
   </span>
 </header>
