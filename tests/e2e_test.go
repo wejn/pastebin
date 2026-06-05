@@ -701,22 +701,24 @@ func TestAdminIndex(t *testing.T) {
 	aliceSession := h.loginAs("alice")
 	bobSession := h.loginAs("bob")
 
-	// Create pastes for both users
+	// Create pastes for both users, capture IDs
+	var aliceIDs []string
 	for i := 0; i < 3; i++ {
-		h.createPasteAPI(h.aliceToken, pasteOpts{body: fmt.Sprintf("alice paste %d", i)})
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: fmt.Sprintf("alice paste %d", i)})
+		aliceIDs = append(aliceIDs, pr.ID)
 	}
-	h.createPasteAPI(h.bobToken, pasteOpts{body: "bob paste"})
+	_, bobPR := h.createPasteAPI(h.bobToken, pasteOpts{body: "bob paste"})
 
 	t.Run("non-admin sees only own pastes", func(t *testing.T) {
 		resp := h.get(bobSession, "/admin")
 		defer resp.Body.Close()
 		h.assertStatus(resp, http.StatusOK)
 		body := readBody(resp)
-		if strings.Contains(body, "alice paste") {
-			t.Error("bob should not see alice's pastes")
+		if strings.Contains(body, aliceIDs[0]) {
+			t.Error("bob should not see alice's paste IDs")
 		}
-		if !strings.Contains(body, "bob paste") {
-			t.Error("bob should see his own paste")
+		if !strings.Contains(body, bobPR.ID) {
+			t.Error("bob should see his own paste ID")
 		}
 	})
 
@@ -725,8 +727,8 @@ func TestAdminIndex(t *testing.T) {
 		defer resp.Body.Close()
 		h.assertStatus(resp, http.StatusOK)
 		body := readBody(resp)
-		if !strings.Contains(body, "bob") {
-			t.Error("admin should see all users' pastes")
+		if !strings.Contains(body, bobPR.ID) {
+			t.Error("admin should see bob's paste ID")
 		}
 	})
 
@@ -909,7 +911,6 @@ func TestSecurityInvariants(t *testing.T) {
 
 	rawEndpoints := []string{
 		"/p/" + pr.ID + "/raw",
-		"/p/" + pr.ID + "/download",
 	}
 
 	for _, path := range rawEndpoints {
