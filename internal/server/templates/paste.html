@@ -36,6 +36,20 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
 .badge.shared{color:#4a90d9;border-color:#4a90d9}
 .badge.via-api{color:var(--accent);border-color:var(--accent);opacity:.7}
 .badge.via-inbox{color:#4a90d9;border-color:#4a90d9;opacity:.7}
+/* QR modal */
+.qr-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:200;align-items:center;justify-content:center}
+.qr-overlay.open{display:flex}
+.qr-box{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:20px;display:flex;flex-direction:column;gap:16px;max-width:320px;width:90%}
+.qr-tabs{display:flex;gap:6px}
+.qr-tab{background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);font-size:12px;padding:4px 10px;cursor:pointer;flex:1}
+.qr-tab.active{border-color:var(--accent);color:var(--accent)}
+.qr-img-wrap{display:flex;justify-content:center;background:#fff;border-radius:6px;padding:12px}
+.qr-img-wrap img{width:200px;height:200px;display:block}
+.qr-url{font-size:11px;color:var(--muted);font-family:var(--mono);word-break:break-all;text-align:center}
+.qr-close{background:none;border:none;color:var(--muted);font-family:var(--mono);font-size:12px;cursor:pointer;align-self:flex-end}
+.qr-close:hover{color:var(--text)}
+button.qr-btn{background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);font-size:12px;padding:5px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+button.qr-btn:hover{color:var(--text);border-color:#888}
 </style>
 <script>
 (function(){
@@ -86,6 +100,7 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
   <div class="actions">
     <a class="btn" href="/p/{{.ID}}/raw">view raw</a>
     <a class="btn" href="/p/{{.ID}}/download">download</a>
+    <button class="qr-btn" onclick="openQR()" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
   </div>
   {{else if .Body.Valid}}
   {{/* Legacy body-column paste */}}
@@ -95,6 +110,7 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
     {{else}}
     <a class="btn" href="/p/{{.ID}}/raw">raw</a>
     {{end}}
+    <button class="qr-btn" onclick="openQR()" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
   </div>
   {{end}}
 
@@ -124,6 +140,46 @@ async function togglePublic(id, pub) {
     badge.setAttribute("onclick", "togglePublic('"+id+"',"+!pub+");return false");
   }
 }
+
+const _QR_ID = "{{.ID}}";
+const _QR_HAS_FILE = {{if .FilePath.Valid}}true{{else}}false{{end}};
+let _qrFor = 'view';
+
+function openQR() {
+  document.getElementById('qr-overlay').classList.add('open');
+  setQRTab('view');
+}
+function closeQR() {
+  document.getElementById('qr-overlay').classList.remove('open');
+}
+function setQRTab(f) {
+  _qrFor = f;
+  document.querySelectorAll('.qr-tab').forEach(t => t.classList.toggle('active', t.dataset.for === f));
+  const urls = {
+    view:     location.origin + '/p/' + _QR_ID,
+    raw:      location.origin + '/p/' + _QR_ID + '/raw',
+    download: location.origin + '/p/' + _QR_ID + '/download',
+  };
+  document.getElementById('qr-img').src = '/p/' + _QR_ID + '/qr?for=' + f;
+  document.getElementById('qr-url').textContent = urls[f];
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeQR(); });
 </script>
+
+<!-- QR modal -->
+<div class="qr-overlay" id="qr-overlay" onclick="if(event.target===this)closeQR()">
+  <div class="qr-box">
+    <div class="qr-tabs">
+      <button class="qr-tab active" data-for="view"     onclick="setQRTab('view')">view</button>
+      <button class="qr-tab"        data-for="raw"      onclick="setQRTab('raw')">raw</button>
+      {{if .FilePath.Valid}}<button class="qr-tab" data-for="download" onclick="setQRTab('download')">download</button>{{end}}
+    </div>
+    <div class="qr-img-wrap">
+      <img id="qr-img" src="" alt="QR code" width="200" height="200">
+    </div>
+    <div class="qr-url" id="qr-url"></div>
+    <button class="qr-close" onclick="closeQR()">close ✕</button>
+  </div>
+</div>
 </body>
 </html>

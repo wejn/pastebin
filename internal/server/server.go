@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skip2/go-qrcode"
 	"github.com/yourname/pbin/internal/auth"
 	"github.com/yourname/pbin/internal/config"
 	"github.com/yourname/pbin/internal/store"
@@ -109,6 +110,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	s.mux.HandleFunc("GET /p/{id}", s.pasteShow)
 	s.mux.HandleFunc("GET /p/{id}/raw", s.pasteRaw)
 	s.mux.HandleFunc("GET /p/{id}/download", s.pasteDownload)
+	s.mux.HandleFunc("GET /p/{id}/qr", s.pasteQR)
 	s.mux.HandleFunc("GET /admin/login", s.adminLoginPage)
 	s.mux.HandleFunc("POST /admin/login", s.adminDoLogin)
 	s.mux.HandleFunc("POST /admin/logout", s.adminLogout)
@@ -699,6 +701,38 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.FormatInt(paste.FileSize.Int64, 10))
 	}
 	io.Copy(w, f)
+}
+
+func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
+	paste, err := s.getPaste(r.PathValue("id"), r)
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+
+	base := s.baseURL(r)
+	target := r.URL.Query().Get("for") // view | raw | download
+	var targetURL string
+	switch target {
+	case "raw":
+		targetURL = base + "/p/" + paste.ID + "/raw"
+	case "download":
+		targetURL = base + "/p/" + paste.ID + "/download"
+	default:
+		target = "view"
+		targetURL = base + "/p/" + paste.ID
+	}
+
+	png, err := qrcode.Encode(targetURL, qrcode.Medium, 256)
+	if err != nil {
+		http.Error(w, "qr error: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="qr-%s-%s.png"`, paste.ID, target))
+	w.Header().Set("Cache-Control", "max-age=3600")
+	w.Write(png)
 }
 
 // ---- Admin -----------------------------------------------------------------
