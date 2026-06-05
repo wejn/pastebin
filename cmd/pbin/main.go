@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -70,6 +71,20 @@ func main() {
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}
+
+	// Background reaper: purge expired pastes every hour.
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			n, err := st.PurgeExpired()
+			if err != nil {
+				log.Printf("reaper error: %v", err)
+			} else if n > 0 {
+				log.Printf("reaper: purged %d expired paste(s)", n)
+			}
+		}
+	}()
 
 	log.Printf("listening on %s", cfg.ListenAddr)
 	if err := http.ListenAndServe(cfg.ListenAddr, srv); err != nil {

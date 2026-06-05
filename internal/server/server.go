@@ -72,6 +72,16 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore) (*Server, er
 		"not":  func(b bool) bool { return !b },
 		"or":   func(a, b bool) bool { return a || b },
 		"isExpired": func(t store.Token) bool { return t.IsExpired() },
+		"isPastExpiry": func(s sql.NullString) bool {
+			if !s.Valid || s.String == "" {
+				return false
+			}
+			exp, err := time.Parse(time.RFC3339, s.String)
+			if err != nil {
+				return false
+			}
+			return time.Now().After(exp)
+		},
 	}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
@@ -98,6 +108,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore) (*Server, er
 	s.mux.HandleFunc("PUT /admin/paste/{id}", s.adminUpdate)
 	s.mux.HandleFunc("DELETE /admin/paste/{id}", s.adminDelete)
 	s.mux.HandleFunc("POST /admin/paste/{id}/delete", s.adminDelete)
+	s.mux.HandleFunc("POST /admin/paste/{id}/extend", s.adminExtend)
 	s.mux.HandleFunc("GET /admin/paste/{id}/share", s.adminSharePage)
 	s.mux.HandleFunc("POST /admin/paste/{id}/share", s.adminShareAdd)
 	s.mux.HandleFunc("DELETE /admin/paste/{id}/share/{username}", s.adminShareRemove)
@@ -737,6 +748,25 @@ func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if fi := paste.FileInfo(); fi != nil {
 		os.Remove(fi.Path)
+	}
+	http.Redirect(w, r, "/admin", http.StatusFound)
+}
+
+func (s *Server) adminExtend(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	r.ParseForm()
+	days, err := strconv.Atoi(r.FormValue("days"))
+	if err != nil || days <= 0 {
+		http.Error(w, "invalid days", http.StatusBadRequest)
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.store.ExtendExpiry(id, user.Username, days, user.IsAdmin); err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
 	}
 	http.Redirect(w, r, "/admin", http.StatusFound)
 }

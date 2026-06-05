@@ -51,6 +51,12 @@ tr:hover td{background:var(--surface)}
 .toggle.public{color:var(--accent);border-color:var(--accent)}
 .del-btn{background:none;border:1px solid transparent;color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:3px 8px;border-radius:3px}
 .del-btn:hover{border-color:#f06060;color:#f06060}
+.extend-btn{background:none;border:1px solid var(--border);color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:3px 6px;border-radius:3px}
+.extend-btn:hover{border-color:var(--accent);color:var(--accent)}
+.days-input{background:var(--bg);border:1px solid var(--border);border-radius:3px;color:var(--text);font-family:var(--mono);font-size:11px;padding:2px 4px;width:44px;text-align:center}
+.days-input:focus{outline:none;border-color:var(--accent)}
+.expired-badge{font-size:10px;font-family:var(--mono);padding:2px 6px;border-radius:3px;border:1px solid #f06060;color:#f06060}
+tr.row-expired td{opacity:.55}
 .muted-text{font-size:11px;color:var(--muted);padding:3px 8px}
 .share-link{font-size:11px;color:var(--muted);text-decoration:none;padding:3px 8px;border:1px solid transparent;border-radius:3px}
 .share-link:hover{color:var(--accent);border-color:var(--accent)}
@@ -113,14 +119,19 @@ tr:hover td{background:var(--surface)}
     <tbody>
     {{range .Pastes}}
     {{$canManage := or $.User.IsAdmin (eq .Owner $.User.Username)}}
-    <tr id="row-{{.ID}}">
+    {{$expired := isPastExpiry .ExpiresAt}}
+    <tr id="row-{{.ID}}"{{if $expired}} class="row-expired"{{end}}>
       <td><a class="id" href="/p/{{.ID}}" target="_blank">{{.ID}}</a></td>
       <td class="owner">{{if eq .Owner $.User.Username}}—{{else}}{{.Owner}}{{end}}</td>
       <td>{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</td>
       <td>{{if .Filename.Valid}}file{{else}}text{{end}}</td>
       <td>{{if .FileSize.Valid}}{{fmtSize .FileSize.Int64}}{{else}}—{{end}}</td>
       <td>{{fmtTime .CreatedAt}}</td>
-      <td>{{if .ExpiresAt.Valid}}{{.ExpiresAt.String | fmtTime}}{{else}}—{{end}}</td>
+      <td>
+        {{if .ExpiresAt.Valid}}
+          {{if $expired}}<span class="expired-badge">expired</span>{{else}}{{.ExpiresAt.String | fmtTime}}{{end}}
+        {{else}}—{{end}}
+      </td>
       <td>
         {{if $canManage}}
         <button class="toggle{{if .Public}} public{{end}}" id="toggle-{{.ID}}"
@@ -138,9 +149,15 @@ tr:hover td{background:var(--surface)}
       </td>
       <td>
         {{if $canManage}}
-        <form method="POST" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('delete?')">
-          <button type="submit" class="del-btn">del</button>
-        </form>
+        <div style="display:flex;gap:4px;align-items:center">
+          <form method="POST" action="/admin/paste/{{.ID}}/extend" style="display:flex;gap:4px;align-items:center">
+            <input type="number" name="days" value="30" min="1" max="3650" class="days-input" title="extend by N days">
+            <button type="submit" class="extend-btn" title="extend expiry">+</button>
+          </form>
+          <form method="POST" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('delete?')">
+            <button type="submit" class="del-btn">del</button>
+          </form>
+        </div>
         {{else}}&nbsp;{{end}}
       </td>
     </tr>

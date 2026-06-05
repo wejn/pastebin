@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -274,11 +275,59 @@ func (s *Store) Delete(id, owner string, isAdmin bool) (*Paste, error) {
 }
 
 func (s *Store) PurgeExpired() (int64, error) {
-	res, err := s.db.Exec(`DELETE FROM pastes WHERE expires_at IS NOT NULL AND expires_at < strftime('%Y-%m-%dT%H:%M:%SZ','now')`)
+	// Fetch file paths before deleting so we can clean up disk
+	rows, err := s.db.Query(`
+		SELECT file_path FROM pastes
+		WHERE expires_at IS NOT NULL
+		  AND expires_at < strftime('%Y-%m-%dT%H:%M:%SZ','now')
+		  AND file_path IS NOT NULL`)
 	if err != nil {
 		return 0, err
 	}
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err == nil && p != "" {
+			paths = append(paths, p)
+		}
+	}
+	rows.Close()
+
+	res, err := s.db.Exec(`
+		DELETE FROM pastes
+		WHERE expires_at IS NOT NULL
+		  AND expires_at < strftime('%Y-%m-%dT%H:%M:%SZ','now')`)
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range paths {
+		os.Remove(p)
+	}
 	return res.RowsAffected()
+}
+
+// ExtendExpiry sets or extends the expiry of a paste by the given number of days.
+// If the paste already has a future expiry, days are added to that; if it has
+// no expiry or has already expired, the new expiry is set from now.
+func (s *Store) ExtendExpiry(id, owner string, days int, isAdmin bool) error {
+	p, err := s.getByID(id)
+	if err != nil {
+		return err
+	}
+	if !isAdmin && p.Owner != owner {
+		return ErrForbidden
+	}
+
+	base := time.Now().UTC()
+	if p.ExpiresAt.Valid {
+		if exp, err := time.Parse(time.RFC3339, p.ExpiresAt.String); err == nil && exp.After(base) {
+			base = exp
+		}
+	}
+	newExpiry := base.Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
+
+	_, err = s.db.Exec(`UPDATE pastes SET expires_at=? WHERE id=?`, newExpiry, id)
+	return err
 }
 
 func (s *Store) getByID(id string) (*Paste, error) {
