@@ -110,6 +110,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	s.mux.HandleFunc("DELETE /admin/paste/{id}", s.adminDelete)
 	s.mux.HandleFunc("POST /admin/paste/{id}/delete", s.adminDelete)
 	s.mux.HandleFunc("POST /admin/paste/{id}/extend", s.adminExtend)
+	s.mux.HandleFunc("POST /admin/paste/{id}/unexpire", s.adminUnexpire)
 	s.mux.HandleFunc("GET /admin/paste/{id}/share", s.adminSharePage)
 	s.mux.HandleFunc("POST /admin/paste/{id}/share", s.adminShareAdd)
 	s.mux.HandleFunc("DELETE /admin/paste/{id}/share/{username}", s.adminShareRemove)
@@ -279,14 +280,15 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := store.CreateParams{
-		ID:          pasteID,
-		Owner:       owner,
-		Title:       strings.TrimSpace(r.FormValue("title")),
-		Filename:    filename,
-		ContentType: contentType,
-		FilePath:    filePath,
-		FileSize:    fileSize,
-		Public:      false, // inbox pastes are always private
+		ID:            pasteID,
+		Owner:         owner,
+		Title:         strings.TrimSpace(r.FormValue("title")),
+		Filename:      filename,
+		ContentType:   contentType,
+		FilePath:      filePath,
+		FileSize:      fileSize,
+		Public:        false, // inbox pastes are always private
+		SourceTokenID: &tok.ID,
 	}
 	if days, _ := strconv.Atoi(r.FormValue("ttl_days")); days > 0 {
 		p.ExpiresAt = time.Now().Add(time.Duration(days) * 24 * time.Hour)
@@ -397,6 +399,12 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		FilePath:    filePath,
 		FileSize:    fileSize,
 		Public:      truthy(r.FormValue("public")),
+	}
+	// Attribute to the token used, if any (bearer token uploads only — session uploads have no token)
+	if raw := auth.ExtractBearer(r); raw != "" {
+		if tok, err := s.tokens.Lookup(raw); err == nil {
+			p.SourceTokenID = &tok.ID
+		}
 	}
 	if days, _ := strconv.Atoi(r.FormValue("ttl_days")); days > 0 {
 		p.ExpiresAt = time.Now().Add(time.Duration(days) * 24 * time.Hour)
@@ -785,6 +793,19 @@ func (s *Server) adminExtend(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if err := s.store.ExtendExpiry(id, user.Username, days, user.IsAdmin); err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	http.Redirect(w, r, "/admin", http.StatusFound)
+}
+
+func (s *Server) adminUnexpire(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.store.ClearExpiry(id, user.Username, user.IsAdmin); err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}

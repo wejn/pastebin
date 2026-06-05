@@ -32,6 +32,8 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
 .badge.public{color:var(--accent);border-color:var(--accent)}
 .badge.private{color:var(--muted);border-color:var(--border)}
 .badge.shared{color:#4a90d9;border-color:#4a90d9}
+.badge.via-api{color:var(--accent);border-color:var(--accent);opacity:.7}
+.badge.via-inbox{color:#4a90d9;border-color:#4a90d9;opacity:.7}
 </style>
 <script>
 (function(){
@@ -52,6 +54,10 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
       {{if .IsOwner}}
         {{if .Public}}<a id="pub-badge" class="badge public" href="#" onclick="togglePublic('{{.ID}}',false);return false">public</a>{{else}}<a id="pub-badge" class="badge private" href="#" onclick="togglePublic('{{.ID}}',true);return false">private</a>{{end}}
         {{if .SharedWith}}<a class="badge shared" href="/admin/paste/{{.ID}}/share">shared with {{range $i, $u := .SharedWith}}{{if $i}}, {{end}}{{$u}}{{end}}</a>{{end}}
+        {{if .SourceTokenKind.Valid}}
+          {{if eq .SourceTokenKind.String "inbox"}}<span class="badge via-inbox">via inbox{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}</span>
+          {{else}}<span class="badge via-api">via api{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}</span>{{end}}
+        {{end}}
       {{end}}
     </span>
     <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">◐</button>

@@ -66,5 +66,37 @@ func migrate(d *sql.DB) error {
 			created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 		);
 	`)
-	return err
+	if err != nil {
+		return err
+	}
+
+	// Additive migrations — safe to run repeatedly (ALTER TABLE ignores duplicate column error).
+	for _, stmt := range []string{
+		`ALTER TABLE pastes ADD COLUMN source_token_id INTEGER REFERENCES tokens(id) ON DELETE SET NULL`,
+	} {
+		if _, err := d.Exec(stmt); err != nil {
+			// Ignore "duplicate column" error — means migration already ran.
+			if !isDuplicateColumn(err) {
+				return fmt.Errorf("migration: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func isDuplicateColumn(err error) bool {
+	return err != nil && (contains(err.Error(), "duplicate column") || contains(err.Error(), "already exists"))
+}
+
+func contains(s, sub string) bool {
+	return len(s) >= len(sub) && (s == sub || len(s) > 0 && containsStr(s, sub))
+}
+
+func containsStr(s, sub string) bool {
+	for i := 0; i <= len(s)-len(sub); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }

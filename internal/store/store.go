@@ -30,6 +30,10 @@ type Paste struct {
 	IsHexDump bool
 	// IsBinaryBody is true when the body was binary and is being hex-dumped.
 	IsBinaryBody bool
+	// Attribution
+	SourceTokenID  sql.NullInt64
+	SourceTokenKind sql.NullString
+	SourceTokenLabel sql.NullString
 }
 
 type CreateParams struct {
@@ -41,8 +45,9 @@ type CreateParams struct {
 	ContentType string
 	FilePath    string
 	FileSize    int64
-	Public      bool
-	ExpiresAt   time.Time // zero = no expiry
+	Public         bool
+	ExpiresAt      time.Time // zero = no expiry
+	SourceTokenID  *int64
 }
 
 type Store struct {
@@ -199,7 +204,9 @@ type PasteRow struct {
 	Public      bool
 	ExpiresAt   sql.NullString
 	CreatedAt   string
-	ShareCount  int
+	ShareCount        int
+	SourceTokenKind  sql.NullString
+	SourceTokenLabel sql.NullString
 }
 
 func (s *Store) List(p ListParams) ([]PasteRow, error) {
@@ -235,7 +242,8 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 		var r PasteRow
 		var pub int
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Title, &r.Filename, &r.ContentType,
-			&r.FileSize, &pub, &r.ExpiresAt, &r.CreatedAt, &r.ShareCount); err != nil {
+			&r.FileSize, &pub, &r.ExpiresAt, &r.CreatedAt, &r.ShareCount,
+			&r.SourceTokenKind, &r.SourceTokenLabel); err != nil {
 			return nil, err
 		}
 		r.Public = pub == 1
@@ -327,6 +335,18 @@ func (s *Store) ExtendExpiry(id, owner string, days int, isAdmin bool) error {
 	newExpiry := base.Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
 
 	_, err = s.db.Exec(`UPDATE pastes SET expires_at=? WHERE id=?`, newExpiry, id)
+	return err
+}
+
+func (s *Store) ClearExpiry(id, owner string, isAdmin bool) error {
+	p, err := s.getByID(id)
+	if err != nil {
+		return err
+	}
+	if !isAdmin && p.Owner != owner {
+		return ErrForbidden
+	}
+	_, err = s.db.Exec(`UPDATE pastes SET expires_at=NULL WHERE id=?`, id)
 	return err
 }
 
