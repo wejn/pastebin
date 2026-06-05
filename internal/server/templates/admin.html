@@ -205,6 +205,7 @@ tr.row-expired td{opacity:.55}
         {{range $.Users}}{{if and (ne .Username $.User.Username) (not .Disabled)}}<option value="{{.Username}}">{{.Username}}</option>{{end}}{{end}}
       </select>
       <button class="bulk-btn" onclick="bulkShare()">share with</button>
+      <button class="bulk-btn" onclick="bulkUnshare()">unshare from</button>
     </div>
     <div class="bulk-sep"></div>
     {{end}}
@@ -229,7 +230,8 @@ tr.row-expired td{opacity:.55}
         data-id="{{.ID}}"
         data-filename="{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}{{.ID}}{{end}}"
         data-public="{{if .Public}}true{{else}}false{{end}}"
-        data-manage="{{if $canManage}}true{{else}}false{{end}}">
+        data-manage="{{if $canManage}}true{{else}}false{{end}}"
+        data-sharecount="{{.ShareCount}}">
       <td class="col-cb"><input type="checkbox" class="row-cb" onchange="rowCheck(this)"></td>
       <td>
         <span style="display:inline-flex;align-items:center;gap:4px">
@@ -258,7 +260,7 @@ tr.row-expired td{opacity:.55}
       </td>
       <td>
         {{if $canManage}}
-        <a class="share-link{{if gt .ShareCount 0}} shared{{end}}" href="/admin/paste/{{.ID}}/share">share{{if gt .ShareCount 0}} ({{.ShareCount}}){{end}}</a>
+        <a class="share-link{{if gt .ShareCount 0}} shared{{end}}" id="share-{{.ID}}" href="/admin/paste/{{.ID}}/share">share{{if gt .ShareCount 0}} ({{.ShareCount}}){{end}}</a>
         {{else}}&nbsp;{{end}}
       </td>
       <td>
@@ -522,6 +524,16 @@ async function bulkSetPublic(pub) {
   setProgress(ok + ' updated' + (fail ? ', ' + fail + ' failed' : ''), fail > 0);
 }
 
+function updateShareLink(id, delta) {
+  const row = document.getElementById('row-'+id);
+  const link = document.getElementById('share-'+id);
+  if (!row || !link) return;
+  const count = Math.max(0, (parseInt(row.dataset.sharecount) || 0) + delta);
+  row.dataset.sharecount = count;
+  link.textContent = count > 0 ? 'share ('+count+')' : 'share';
+  link.classList.toggle('shared', count > 0);
+}
+
 async function bulkShare() {
   const rows = selectedManageable();
   if (!rows.length) return;
@@ -533,11 +545,37 @@ async function bulkShare() {
   let ok = 0, fail = 0;
   for (const row of rows) {
     const id = row.dataset.id;
-    const body = 'username=' + encodeURIComponent(user);
-    const r = await fetch('/admin/paste/'+id+'/share', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
-    if (r.ok) { ok++; } else { fail++; }
+    const headers = {'Content-Type':'application/x-www-form-urlencoded'};
+    if (API_TOKEN) headers['Authorization'] = 'Bearer '+API_TOKEN;
+    const r = await fetch('/api/paste/'+id+'/share', {method:'POST', headers, body:'username='+encodeURIComponent(user)});
+    if (r.ok) { ok++; updateShareLink(id, 1); }
+    else { fail++; }
+    setProgress('sharing… '+ok+'/'+(ok+fail));
   }
   setProgress(ok + ' shared with ' + user + (fail ? ', ' + fail + ' failed' : ''), fail > 0);
+  if (!API_TOKEN && ok > 0) location.reload();
+}
+
+async function bulkUnshare() {
+  const rows = selectedManageable();
+  if (!rows.length) return;
+  const sel = document.getElementById('bulk-share-user');
+  if (!sel) return;
+  const user = sel.value;
+  if (!user) return;
+  setProgress('unsharing…');
+  let ok = 0, fail = 0;
+  for (const row of rows) {
+    const id = row.dataset.id;
+    const headers = {};
+    if (API_TOKEN) headers['Authorization'] = 'Bearer '+API_TOKEN;
+    const r = await fetch('/api/paste/'+id+'/share/'+encodeURIComponent(user), {method:'DELETE', headers});
+    if (r.ok) { ok++; updateShareLink(id, -1); }
+    else { fail++; }
+    setProgress('unsharing… '+ok+'/'+(ok+fail));
+  }
+  setProgress(ok + ' unshared from ' + user + (fail ? ', ' + fail + ' failed' : ''), fail > 0);
+  if (!API_TOKEN && ok > 0) location.reload();
 }
 
 async function bulkDownload() {
