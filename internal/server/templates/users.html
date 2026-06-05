@@ -1,9 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="UTF-8"><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%226%22%20fill%3D%22%230f0f0f%22/%3E%3Ctext%20x%3D%224%22%20y%3D%2223%22%20font-family%3D%22ui-monospace%2Cmonospace%22%20font-size%3D%2216%22%20font-weight%3D%22700%22%20fill%3D%22%23c0ff72%22%3Epb%3C/text%3E%3C/svg%3E"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>pbin users</title>
 <style>
+button svg,a svg{vertical-align:middle;pointer-events:none}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:ui-monospace,monospace}
 :root.light{--bg:#f5f5f0;--surface:#ebebeb;--border:#d0d0cc;--text:#1a1a1a;--muted:#888;--accent:#3a7d00}
@@ -91,9 +92,9 @@ tr:hover td{background:var(--surface)}
 <header>
   <span class="logo">pb / users</span>
   <div class="hright">
-    <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">&#x25D0;</button>
+    <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M12 8a4 4 0 110 8 4 4 0 010-8z"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M6.34 17.66l-1.41 1.41"/><path d="M19.07 4.93l-1.41 1.41"/></svg></button>
     <a class="back" href="/admin/tokens">tokens</a>
-    <a class="back" href="/admin">&larr; back</a>
+    <a class="back" href="/admin"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg> back</a>
   </div>
 </header>
 <main>
@@ -105,7 +106,7 @@ tr:hover td{background:var(--surface)}
         <input type="text" name="username" placeholder="username" required autocomplete="off">
         <input type="password" name="password" placeholder="password (min 8 chars)" required autocomplete="new-password">
         <label class="admin-label"><input type="checkbox" name="admin" value="true"> admin</label>
-        <button type="submit" class="create-btn">create</button>
+        <button type="submit" class="create-btn" title="create user"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> create</button>
       </div>
     </form>
   </div>
@@ -138,7 +139,7 @@ tr:hover td{background:var(--surface)}
           <div class="pw-row">
             <input type="password" name="new_password" placeholder="new password" autocomplete="new-password" required>
             <input type="password" name="confirm_password" placeholder="confirm" autocomplete="new-password" required>
-            <button type="submit" class="pw-btn">set</button>
+            <button type="submit" class="pw-btn" title="set password"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 10-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg></button>
           </div>
         </form>
       </td>
@@ -150,7 +151,7 @@ tr:hover td{background:var(--surface)}
         </form>
         {{if not .Disabled}}
         <form method="POST" action="/admin/users/{{.Username}}/disable" onsubmit="return confirm('disable + wipe all data for {{.Username}}?')">
-          <button type="submit" class="disable-btn">disable + wipe</button>
+          <button type="submit" class="disable-btn"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" y1="8" x2="23" y2="14"/><line x1="23" y1="8" x2="17" y2="14"/></svg> disable + wipe</button>
         </form>
         {{end}}
         {{else}}
@@ -185,7 +186,7 @@ tr:hover td{background:var(--surface)}
     <form method="POST" action="/admin/users/{{.Username}}/password" class="user-card-pw">
       <input type="password" name="new_password" placeholder="new password" autocomplete="new-password" required>
       <input type="password" name="confirm_password" placeholder="confirm password" autocomplete="new-password" required>
-      <button type="submit" class="pw-btn" style="align-self:flex-start">set password</button>
+      <button type="submit" class="pw-btn" style="align-self:flex-start" title="set password"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 10-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg> set password</button>
     </form>
 
     {{if not $isSelf}}
@@ -196,7 +197,7 @@ tr:hover td{background:var(--surface)}
       </form>
       {{if not .Disabled}}
       <form method="POST" action="/admin/users/{{.Username}}/disable" onsubmit="return confirm('disable + wipe all data for {{.Username}}?')">
-        <button type="submit" class="disable-btn">disable + wipe</button>
+        <button type="submit" class="disable-btn"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" y1="8" x2="23" y2="14"/><line x1="23" y1="8" x2="17" y2="14"/></svg> disable + wipe</button>
       </form>
       {{end}}
     </div>
