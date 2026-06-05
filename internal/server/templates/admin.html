@@ -45,7 +45,7 @@ main{max-width:1100px;margin:0 auto;padding:24px 16px}
 table{width:100%;border-collapse:collapse;font-size:12px}
 th{text-align:left;padding:8px 12px;color:var(--muted);border-bottom:1px solid var(--border);font-weight:400}
 td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
-tr:hover td{background:var(--surface)}
+td.col-title{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}tr:hover td{background:var(--surface)}
 .id{color:var(--accent);text-decoration:none}
 .id:hover{text-decoration:underline}
 .src-dot{font-size:8px;cursor:default}
@@ -173,7 +173,7 @@ tr.row-expired td{opacity:.55}
         </span>
       </td>
       <td class="owner">{{if eq .Owner $.User.Username}}—{{else}}{{.Owner}}{{end}}</td>
-      <td>{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</td>
+      <td class="col-title" title="{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{end}}">{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</td>
       <td>{{if .Filename.Valid}}file{{else}}text{{end}}</td>
       <td>{{if .FileSize.Valid}}{{fmtSize .FileSize.Int64}}{{else}}—{{end}}</td>
       <td>{{fmtTime .CreatedAt}}</td>
