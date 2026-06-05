@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"html/template"
@@ -295,6 +296,18 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
+	// If the paste is a file, read it for inline display if it looks like text.
+	if paste.FilePath.Valid {
+		looksLikeText := isTextContent(paste.ContentType)
+		if !looksLikeText && paste.Filename.Valid {
+			looksLikeText = isTextExtension(paste.Filename.String)
+		}
+		if looksLikeText {
+			if data, err := os.ReadFile(paste.FilePath.String); err == nil {
+				paste.FileContent = sql.NullString{String: string(data), Valid: true}
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "paste.html", paste)
 }
@@ -585,6 +598,68 @@ func (s *Server) baseURL(r *http.Request) string {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
+}
+
+// isTextContent returns true for content types / filenames that should be rendered inline as text.
+func isTextContent(ct sql.NullString) bool {
+	if ct.Valid && ct.String != "" {
+		t := strings.ToLower(ct.String)
+		if i := strings.Index(t, ";"); i >= 0 {
+			t = strings.TrimSpace(t[:i])
+		}
+		if strings.HasPrefix(t, "text/") {
+			return true
+		}
+		textTypes := map[string]bool{
+			"application/json":           true,
+			"application/xml":            true,
+			"application/javascript":     true,
+			"application/x-sh":           true,
+			"application/x-shellscript":  true,
+			"application/toml":           true,
+			"application/x-yaml":         true,
+			"application/yaml":           true,
+		}
+		if textTypes[t] {
+			return true
+		}
+		// Definitely not text
+		if strings.HasPrefix(t, "image/") || strings.HasPrefix(t, "video/") ||
+			strings.HasPrefix(t, "audio/") || t == "application/pdf" ||
+			t == "application/zip" || t == "application/octet-stream" {
+			return false
+		}
+	}
+	return false
+}
+
+// isTextExtension returns true for file extensions that are always plain text
+// regardless of what the content-type header says.
+func isTextExtension(filename string) bool {
+	ext := strings.ToLower(filepath.Ext(filename))
+	textExts := map[string]bool{
+		".txt": true, ".md": true, ".markdown": true,
+		".go": true, ".py": true, ".rb": true, ".js": true, ".ts": true,
+		".rs": true, ".c": true, ".cpp": true, ".h": true, ".java": true,
+		".sh": true, ".bash": true, ".zsh": true, ".fish": true,
+		".yaml": true, ".yml": true, ".toml": true, ".json": true,
+		".xml": true, ".html": true, ".css": true, ".sql": true,
+		".mod": true, ".sum": true, ".lock": true, ".env": true,
+		".conf": true, ".cfg": true, ".ini": true, ".diff": true,
+		".patch": true, ".log": true, ".csv": true, ".tf": true,
+		".dockerfile": true, ".makefile": true,
+	}
+	if textExts[ext] {
+		return true
+	}
+	// No extension or bare filenames like "Makefile", "Dockerfile"
+	base := strings.ToLower(filepath.Base(filename))
+	noExtText := map[string]bool{
+		"makefile": true, "dockerfile": true, "readme": true,
+		"license": true, "changelog": true, "gemfile": true,
+		"procfile": true,
+	}
+	return noExtText[base]
 }
 
 func storeStatus(err error) int {

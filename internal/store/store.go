@@ -23,6 +23,8 @@ type Paste struct {
 	Public      bool
 	ExpiresAt   sql.NullString
 	CreatedAt   string
+	// FileContent is populated on demand when file is text and rendered inline.
+	FileContent sql.NullString
 }
 
 type CreateParams struct {

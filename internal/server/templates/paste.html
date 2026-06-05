@@ -13,16 +13,13 @@ header{padding:16px 24px;border-bottom:1px solid var(--border);display:flex;alig
 .meta span+span::before{content:" · "}
 main{max-width:900px;margin:0 auto;padding:32px 24px}
 h1{font-size:15px;font-weight:500;color:var(--muted);margin-bottom:20px;font-family:var(--mono)}
-.actions{margin-bottom:16px}
+.actions{margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap}
 a.btn{display:inline-flex;padding:5px 12px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:var(--mono);color:var(--muted);text-decoration:none}
 a.btn:hover{color:var(--text);border-color:#444}
 pre{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word}
-.file-card{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px 24px;display:flex;align-items:center;gap:16px}
-.file-icon{font-size:28px}
-.file-info{flex:1}
-.file-name{font-family:var(--mono);font-size:14px;margin-bottom:4px}
-.file-size{font-size:12px;color:var(--muted)}
-.file-dl{padding:8px 16px;background:var(--accent);color:#0f0f0f;border-radius:4px;font-size:12px;font-weight:600;text-decoration:none;font-family:var(--mono)}
+.file-meta{display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:6px;margin-bottom:16px;font-size:12px;color:var(--muted);font-family:var(--mono)}
+.file-meta .file-icon{font-size:18px}
+.file-meta .file-name{color:var(--text)}
 footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted);font-family:var(--mono)}
 </style>
 </head>
@@ -37,23 +34,35 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
 </header>
 <main>
   {{if .Title.Valid}}<h1>{{.Title.String}}</h1>{{end}}
-  {{if .Body.Valid}}
-  <div class="actions"><a class="btn" href="/p/{{.ID}}/raw">raw</a></div>
-  <pre>{{.Body.String}}</pre>
-  {{end}}
+
+  {{/* File metadata bar + action buttons */}}
   {{if .FilePath.Valid}}
-  <div class="file-card">
+  <div class="file-meta">
     <span class="file-icon">{{if .ContentType.Valid}}{{fileIcon .ContentType.String}}{{else}}📎{{end}}</span>
-    <div class="file-info">
-      <div class="file-name">{{if .Filename.Valid}}{{.Filename.String}}{{end}}</div>
-      <div class="file-size">
-        {{if .FileSize.Valid}}{{fmtSize .FileSize.Int64}}{{end}}
-        {{if .ContentType.Valid}} · {{.ContentType.String}}{{end}}
-      </div>
-    </div>
-    <a class="file-dl" href="/p/{{.ID}}/download">download</a>
+    <span class="file-name">{{if .Filename.Valid}}{{.Filename.String}}{{end}}</span>
+    {{if .FileSize.Valid}}<span>{{fmtSize .FileSize.Int64}}</span>{{end}}
+    {{if .ContentType.Valid}}<span>{{.ContentType.String}}</span>{{end}}
+  </div>
+  <div class="actions">
+    <a class="btn" href="/p/{{.ID}}/raw">view raw</a>
+    <a class="btn" href="/p/{{.ID}}/download">download</a>
+  </div>
+  {{else if .Body.Valid}}
+  <div class="actions">
+    <a class="btn" href="/p/{{.ID}}/raw">raw</a>
   </div>
   {{end}}
+
+  {{/* Body text */}}
+  {{if .Body.Valid}}
+  <pre>{{.Body.String}}</pre>
+  {{end}}
+
+  {{/* Inline file content if text */}}
+  {{if and .FilePath.Valid .FileContent.Valid}}
+  <pre>{{.FileContent.String}}</pre>
+  {{end}}
+
 </main>
 <footer>pbin</footer>
 </body>
