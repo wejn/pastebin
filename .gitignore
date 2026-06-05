@@ -1,0 +1,6 @@
+./pbin
+*.db
+*.db-shm
+*.db-wal
+/uploads/
+config.yaml

@@ -1,0 +1,43 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+
+	_ "modernc.org/sqlite"
+)
+
+func Open(path string) (*sql.DB, error) {
+	dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-64000&_temp_store=MEMORY", path)
+	d, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	d.SetMaxOpenConns(1) // SQLite write concurrency
+	if err := migrate(d); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func migrate(d *sql.DB) error {
+	_, err := d.Exec(`
+		CREATE TABLE IF NOT EXISTS pastes (
+			id           TEXT PRIMARY KEY,
+			owner        TEXT NOT NULL,
+			title        TEXT,
+			body         TEXT,
+			filename     TEXT,
+			content_type TEXT,
+			file_path    TEXT,
+			file_size    INTEGER,
+			public       INTEGER NOT NULL DEFAULT 0,
+			expires_at   TEXT,
+			created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+		);
+		CREATE INDEX IF NOT EXISTS idx_pastes_owner   ON pastes (owner);
+		CREATE INDEX IF NOT EXISTS idx_pastes_created ON pastes (created_at);
+		CREATE INDEX IF NOT EXISTS idx_pastes_expires ON pastes (expires_at);
+	`)
+	return err
+}

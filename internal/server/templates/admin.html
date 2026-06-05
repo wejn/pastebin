@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>pbin admin</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:ui-monospace,monospace}
+body{background:var(--bg);color:var(--text);font-family:var(--mono);min-height:100vh}
+header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+.logo{color:var(--accent);font-size:13px}
+.hright{display:flex;align-items:center;gap:16px;font-size:12px;color:var(--muted)}
+.username{color:var(--text)}
+button.logout{background:none;border:none;cursor:pointer;font-family:inherit;font-size:12px;color:var(--muted)}
+button.logout:hover{color:var(--text)}
+main{max-width:1100px;margin:0 auto;padding:24px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;padding:8px 12px;color:var(--muted);border-bottom:1px solid var(--border);font-weight:400}
+td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
+tr:hover td{background:var(--surface)}
+.id{color:var(--accent);text-decoration:none}
+.id:hover{text-decoration:underline}
+.owner{color:var(--muted)}
+.toggle{display:inline-flex;align-items:center;padding:3px 8px;border-radius:3px;border:1px solid var(--border);background:none;color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer}
+.toggle.public{color:var(--accent);border-color:var(--accent)}
+.del-btn{background:none;border:1px solid transparent;color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:3px 8px;border-radius:3px}
+.del-btn:hover{border-color:#ff6b6b;color:#ff6b6b}
+.pagination{margin-top:20px;display:flex;gap:12px;font-size:12px;color:var(--muted)}
+.pagination a{color:var(--accent)}
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">pb admin</span>
+  <div class="hright">
+    <span class="username">{{.User.Username}}{{if .User.IsAdmin}} <span style="color:var(--accent)">(admin)</span>{{end}}</span>
+    <form method="POST" action="/admin/logout" style="display:inline">
+      <button type="submit" class="logout">logout</button>
+    </form>
+  </div>
+</header>
+<main>
+  <table>
+    <thead><tr>
+      <th>id</th>
+      {{if .User.IsAdmin}}<th>owner</th>{{end}}
+      <th>title/file</th><th>type</th><th>size</th>
+      <th>created</th><th>expires</th><th>visibility</th><th></th>
+    </tr></thead>
+    <tbody>
+    {{range .Pastes}}
+    <tr id="row-{{.ID}}">
+      <td><a class="id" href="/p/{{.ID}}" target="_blank">{{.ID}}</a></td>
+      {{if $.User.IsAdmin}}<td class="owner">{{.Owner}}</td>{{end}}
+      <td>{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</td>
+      <td>{{if .Filename.Valid}}file{{else}}text{{end}}</td>
+      <td>{{if .FileSize.Valid}}{{fmtSize .FileSize.Int64}}{{else}}—{{end}}</td>
+      <td>{{fmtTime .CreatedAt}}</td>
+      <td>{{if .ExpiresAt.Valid}}{{.ExpiresAt.String | fmtTime}}{{else}}—{{end}}</td>
+      <td>
+        <button class="toggle{{if .Public}} public{{end}}" id="toggle-{{.ID}}"
+          onclick="toggle('{{.ID}}',{{if .Public}}false{{else}}true{{end}})">
+          {{if .Public}}public{{else}}private{{end}}
+        </button>
+      </td>
+      <td>
+        <form method="POST" action="/admin/paste/{{.ID}}" onsubmit="return confirm('delete?')">
+          <input type="hidden" name="_method" value="delete">
+          <button type="submit" class="del-btn">del</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  <div class="pagination">
+    {{if gt .Page 1}}<a href="/admin?page={{sub1 .Page}}">&larr; prev</a>{{end}}
+    <span>page {{.Page}}</span>
+    {{if .HasMore}}<a href="/admin?page={{add1 .Page}}">next &rarr;</a>{{end}}
+  </div>
+</main>
+<script>
+async function toggle(id, pub) {
+  const fd = new FormData();
+  fd.append("public", pub);
+  const r = await fetch("/admin/paste/"+id, {method:"PUT", body:fd});
+  if (r.ok) {
+    const btn = document.getElementById("toggle-"+id);
+    btn.textContent = pub ? "public" : "private";
+    btn.className = pub ? "toggle public" : "toggle";
+    btn.setAttribute("onclick", "toggle('"+id+"',"+!pub+")");
+  }
+}
+</script>
+</body>
+</html>

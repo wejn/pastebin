@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{if .Title.Valid}}{{.Title.String}}{{else}}{{.ID}}{{end}} — pbin</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#0f0f0f;--surface:#1a1a1a;--border:#2a2a2a;--text:#e0e0e0;--muted:#666;--accent:#c0ff72;--mono:"Berkeley Mono","Fira Code",ui-monospace,monospace}
+body{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;min-height:100vh}
+header{padding:16px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+.logo{font-family:var(--mono);font-size:14px;color:var(--accent)}
+.meta{font-size:12px;color:var(--muted)}
+.meta span+span::before{content:" · "}
+main{max-width:900px;margin:0 auto;padding:32px 24px}
+h1{font-size:15px;font-weight:500;color:var(--muted);margin-bottom:20px;font-family:var(--mono)}
+.actions{margin-bottom:16px}
+a.btn{display:inline-flex;padding:5px 12px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:var(--mono);color:var(--muted);text-decoration:none}
+a.btn:hover{color:var(--text);border-color:#444}
+pre{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word}
+.file-card{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px 24px;display:flex;align-items:center;gap:16px}
+.file-icon{font-size:28px}
+.file-info{flex:1}
+.file-name{font-family:var(--mono);font-size:14px;margin-bottom:4px}
+.file-size{font-size:12px;color:var(--muted)}
+.file-dl{padding:8px 16px;background:var(--accent);color:#0f0f0f;border-radius:4px;font-size:12px;font-weight:600;text-decoration:none;font-family:var(--mono)}
+footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted);font-family:var(--mono)}
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">pb</span>
+  <span class="meta">
+    <span>{{.ID}}</span>
+    <span>{{fmtTime .CreatedAt}} UTC</span>
+    {{if .ExpiresAt.Valid}}<span>expires {{.ExpiresAt.String | fmtTime}}</span>{{end}}
+  </span>
+</header>
+<main>
+  {{if .Title.Valid}}<h1>{{.Title.String}}</h1>{{end}}
+  {{if .Body.Valid}}
+  <div class="actions"><a class="btn" href="/p/{{.ID}}/raw">raw</a></div>
+  <pre>{{.Body.String}}</pre>
+  {{end}}
+  {{if .FilePath.Valid}}
+  <div class="file-card">
+    <span class="file-icon">{{if .ContentType.Valid}}{{fileIcon .ContentType.String}}{{else}}📎{{end}}</span>
+    <div class="file-info">
+      <div class="file-name">{{if .Filename.Valid}}{{.Filename.String}}{{end}}</div>
+      <div class="file-size">
+        {{if .FileSize.Valid}}{{fmtSize .FileSize.Int64}}{{end}}
+        {{if .ContentType.Valid}} · {{.ContentType.String}}{{end}}
+      </div>
+    </div>
+    <a class="file-dl" href="/p/{{.ID}}/download">download</a>
+  </div>
+  {{end}}
+</main>
+<footer>pbin</footer>
+</body>
+</html>

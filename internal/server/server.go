@@ -1,0 +1,403 @@
+package server
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"html/template"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/yourname/pbin/internal/auth"
+	"github.com/yourname/pbin/internal/config"
+	"github.com/yourname/pbin/internal/store"
+)
+
+type Server struct {
+	cfg   *config.Config
+	store *store.Store
+	mux   *http.ServeMux
+	tmpls *template.Template
+}
+
+func New(cfg *config.Config, st *store.Store) (*Server, error) {
+	s := &Server{cfg: cfg, store: st, mux: http.NewServeMux()}
+
+	tmpls, err := template.New("").Funcs(template.FuncMap{
+		"fmtTime": func(s string) string {
+			if len(s) < 16 {
+				return s
+			}
+			return strings.Replace(s[:16], "T", " ", 1)
+		},
+		"fmtSize": func(n int64) string {
+			switch {
+			case n == 0:
+				return "—"
+			case n < 1024:
+				return fmt.Sprintf("%dB", n)
+			case n < 1_048_576:
+				return fmt.Sprintf("%.1fK", float64(n)/1024)
+			default:
+				return fmt.Sprintf("%.1fM", float64(n)/1_048_576)
+			}
+		},
+		"fileIcon": func(ct string) string {
+			switch {
+			case strings.HasPrefix(ct, "image/"):
+				return "🖼"
+			case strings.HasPrefix(ct, "video/"):
+				return "🎬"
+			case strings.HasPrefix(ct, "audio/"):
+				return "🎵"
+			case strings.Contains(ct, "pdf"):
+				return "📄"
+			case strings.Contains(ct, "zip"), strings.Contains(ct, "archive"):
+				return "📦"
+			default:
+				return "📎"
+			}
+		},
+		"add1": func(n int) int { return n + 1 },
+		"sub1": func(n int) int { return n - 1 },
+	}).ParseFS(templateFS, "templates/*.html")
+	if err != nil {
+		return nil, fmt.Errorf("parse templates: %w", err)
+	}
+	s.tmpls = tmpls
+
+	s.mux.HandleFunc("POST /api/paste", s.apiCreate)
+	s.mux.HandleFunc("DELETE /api/paste/{id}", s.apiDelete)
+	s.mux.HandleFunc("GET /p/{id}", s.pasteShow)
+	s.mux.HandleFunc("GET /p/{id}/raw", s.pasteRaw)
+	s.mux.HandleFunc("GET /p/{id}/download", s.pasteDownload)
+	s.mux.HandleFunc("GET /admin/login", s.adminLoginPage)
+	s.mux.HandleFunc("POST /admin/login", s.adminDoLogin)
+	s.mux.HandleFunc("POST /admin/logout", s.adminLogout)
+	s.mux.HandleFunc("GET /admin", s.adminIndex)
+	s.mux.HandleFunc("PUT /admin/paste/{id}", s.adminUpdate)
+	s.mux.HandleFunc("DELETE /admin/paste/{id}", s.adminDelete)
+
+	return s, nil
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	if err := r.ParseMultipartForm(s.cfg.MaxFileSize + 1024); err != nil {
+		if err2 := r.ParseForm(); err2 != nil {
+			jsonErr(w, http.StatusBadRequest, "cannot parse request")
+			return
+		}
+	}
+	body := r.FormValue("body")
+	var filePath, filename, contentType string
+	var fileSize int64
+
+	mf, mh, err := r.FormFile("file")
+	if err == nil {
+		defer mf.Close()
+		if mh.Size > s.cfg.MaxFileSize {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
+			return
+		}
+		ext := filepath.Ext(mh.Filename)
+		dest := filepath.Join(s.cfg.UploadsDir, newID()+ext)
+		f, err := os.Create(dest)
+		if err != nil {
+			jsonErr(w, http.StatusInternalServerError, "cannot store file")
+			return
+		}
+		if _, err := io.Copy(f, mf); err != nil {
+			f.Close()
+			jsonErr(w, http.StatusInternalServerError, "cannot write file")
+			return
+		}
+		f.Close()
+		filePath = dest
+		filename = mh.Filename
+		contentType = mh.Header.Get("Content-Type")
+		if contentType == "" || contentType == "application/octet-stream" {
+			contentType = mime.TypeByExtension(ext)
+		}
+		fileSize = mh.Size
+	}
+
+	if body == "" && filePath == "" {
+		jsonErr(w, http.StatusUnprocessableEntity, "provide body or file")
+		return
+	}
+
+	p := store.CreateParams{
+		ID:          newID(),
+		Owner:       user.Username,
+		Title:       strings.TrimSpace(r.FormValue("title")),
+		Body:        body,
+		Filename:    filename,
+		ContentType: contentType,
+		FilePath:    filePath,
+		FileSize:    fileSize,
+		Public:      truthy(r.FormValue("public")),
+	}
+	if days, _ := strconv.Atoi(r.FormValue("ttl_days")); days > 0 {
+		p.ExpiresAt = time.Now().Add(time.Duration(days) * 24 * time.Hour)
+	}
+	if err := s.store.Create(p); err != nil {
+		jsonErr(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	base := s.baseURL(r)
+	jsonOK(w, map[string]string{"id": p.ID, "url": base + "/p/" + p.ID})
+}
+
+func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	paste, err := s.store.Delete(id, user.Username, user.IsAdmin)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	if fi := paste.FileInfo(); fi != nil {
+		os.Remove(fi.Path)
+	}
+	jsonOK(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	user := s.sessionUser(r)
+	var paste *store.Paste
+	var err error
+	if user != nil {
+		paste, err = s.store.Get(id, user.Username)
+	} else {
+		paste, err = s.store.GetPublic(id)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.tmpls.ExecuteTemplate(w, "paste.html", paste)
+}
+
+func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	user := s.sessionUser(r)
+	var paste *store.Paste
+	var err error
+	if user != nil {
+		paste, err = s.store.Get(id, user.Username)
+	} else {
+		paste, err = s.store.GetPublic(id)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	if !paste.Body.Valid {
+		http.Error(w, "no text body", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Write([]byte(paste.Body.String))
+}
+
+func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	user := s.sessionUser(r)
+	var paste *store.Paste
+	var err error
+	if user != nil {
+		paste, err = s.store.Get(id, user.Username)
+	} else {
+		paste, err = s.store.GetPublic(id)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	if !paste.FilePath.Valid {
+		http.Error(w, "no file", http.StatusNotFound)
+		return
+	}
+	ct := "application/octet-stream"
+	if paste.ContentType.Valid && paste.ContentType.String != "" {
+		ct = paste.ContentType.String
+	}
+	name := "download"
+	if paste.Filename.Valid {
+		name = paste.Filename.String
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+	http.ServeFile(w, r, paste.FilePath.String)
+}
+
+func (s *Server) adminLoginPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.tmpls.ExecuteTemplate(w, "login.html", map[string]string{"Error": ""})
+}
+
+func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
+	user, ok := s.cfg.UsersByName[r.FormValue("username")]
+	if !ok || !user.CheckPassword(r.FormValue("password")) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		s.tmpls.ExecuteTemplate(w, "login.html", map[string]string{"Error": "invalid credentials"})
+		return
+	}
+	auth.SetSession(w, user, s.cfg.SecretKey)
+	http.Redirect(w, r, "/admin", http.StatusFound)
+}
+
+func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
+	auth.ClearSession(w)
+	http.Redirect(w, r, "/admin/login", http.StatusFound)
+}
+
+func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	limit := 50
+	offset := (page - 1) * limit
+	owner := ""
+	if !user.IsAdmin {
+		owner = user.Username
+	}
+	pastes, err := s.store.List(store.ListParams{Owner: owner, Limit: limit + 1, Offset: offset})
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	hasMore := len(pastes) > limit
+	if hasMore {
+		pastes = pastes[:limit]
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.tmpls.ExecuteTemplate(w, "admin.html", map[string]interface{}{
+		"User":    user,
+		"Pastes":  pastes,
+		"Page":    page,
+		"HasMore": hasMore,
+	})
+}
+
+func (s *Server) adminUpdate(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	r.ParseForm()
+	if err := s.store.SetPublic(id, user.Username, truthy(r.FormValue("public")), user.IsAdmin); err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	jsonOK(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request) {
+	user := s.requireSession(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	paste, err := s.store.Delete(id, user.Username, user.IsAdmin)
+	if err != nil {
+		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	if fi := paste.FileInfo(); fi != nil {
+		os.Remove(fi.Path)
+	}
+	http.Redirect(w, r, "/admin", http.StatusFound)
+}
+
+func (s *Server) sessionUser(r *http.Request) *config.User {
+	sess := auth.GetSession(r, s.cfg.SecretKey)
+	if sess == nil {
+		return nil
+	}
+	u, ok := s.cfg.UsersByName[sess.Username]
+	if !ok {
+		return nil
+	}
+	return u
+}
+
+func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.User {
+	u := s.sessionUser(r)
+	if u == nil {
+		http.Redirect(w, r, "/admin/login", http.StatusFound)
+		return nil
+	}
+	return u
+}
+
+func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) *config.User {
+	u := auth.BearerUser(r, s.cfg)
+	if u == nil {
+		jsonErr(w, http.StatusUnauthorized, "unauthorized")
+		return nil
+	}
+	return u
+}
+
+func (s *Server) baseURL(r *http.Request) string {
+	if s.cfg.BaseURL != "" {
+		return strings.TrimRight(s.cfg.BaseURL, "/")
+	}
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+func storeStatus(err error) int {
+	switch err {
+	case store.ErrNotFound:
+		return http.StatusNotFound
+	case store.ErrForbidden:
+		return http.StatusForbidden
+	case store.ErrExpired:
+		return http.StatusGone
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func truthy(s string) bool {
+	s = strings.ToLower(s)
+	return s == "true" || s == "1" || s == "yes"
+}
+
+func newID() string {
+	b := make([]byte, 6)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}

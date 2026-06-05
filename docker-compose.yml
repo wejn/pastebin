@@ -1,0 +1,12 @@
+services:
+  pbin:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - pbin_data:/data
+      - ./config.yaml:/config/config.yaml:ro
+
+volumes:
+  pbin_data:

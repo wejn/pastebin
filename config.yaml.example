@@ -1,0 +1,18 @@
+listen_addr: ":8080"
+base_url: "https://paste.example.com"
+database_path: "/data/pbin.db"
+uploads_dir: "/data/uploads"
+max_file_size: 26214400  # 25 MB
+secret_key: "replace-with-random-64-char-string"
+
+users:
+  # Generate hash: ./pbin hash-password "yourpassword"
+  - username: alice
+    password_hash: "$2a$10$placeholder_replace_me"
+    admin: true
+    token: "alice-api-token-replace-me"
+
+  - username: bob
+    password_hash: "$2a$10$placeholder_replace_me"
+    admin: false
+    token: "bob-api-token-replace-me"
