@@ -329,7 +329,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
         <div style="display:flex;gap:4px;align-items:center">
           <form method="POST" action="/admin/paste/{{.ID}}/extend" style="display:flex;gap:4px;align-items:center">
             <input type="number" name="days" value="7" min="1" max="3650" class="days-input" title="extend by N days">
-            <button type="submit" class="extend-btn" title="extend expiry"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v6l3 3"/><path d="M16.5 17.5L19 15l2.5 2.5"/><path d="M19 15v6"/><circle cx="12" cy="12" r="10"/></svg></button>
+            <button type="submit" class="extend-btn" title="{{if .ExpiresAt.Valid}}extend expiry{{else}}set expiry{{end}}"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v6l3 3"/><path d="M16.5 17.5L19 15l2.5 2.5"/><path d="M19 15v6"/><circle cx="12" cy="12" r="10"/></svg></button>
           </form>
           {{if .ExpiresAt.Valid}}
           <form method="POST" action="/admin/paste/{{.ID}}/unexpire">
@@ -401,9 +401,9 @@ body.card-select-mode .card-list{padding-bottom:180px}
           <hr class="dot-menu-sep">
           <div class="dot-menu-row">
             <form method="POST" action="/admin/paste/{{.ID}}/extend" style="display:flex;align-items:center;gap:4px;width:100%;padding:2px 8px">
-              <span style="font-size:12px;color:var(--muted);flex:1">extend</span>
+              <span style="font-size:12px;color:var(--muted);flex:1">{{if .ExpiresAt.Valid}}extend{{else}}set{{end}}</span>
               <input type="number" name="days" value="7" min="1" max="3650" class="days-input dot-days">
-              <button type="submit" class="extend-btn" title="extend expiry"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v6l3 3"/><path d="M16.5 17.5L19 15l2.5 2.5"/><path d="M19 15v6"/><circle cx="12" cy="12" r="10"/></svg></button>
+              <button type="submit" class="extend-btn" title="{{if .ExpiresAt.Valid}}extend expiry{{else}}set expiry{{end}}"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v6l3 3"/><path d="M16.5 17.5L19 15l2.5 2.5"/><path d="M19 15v6"/><circle cx="12" cy="12" r="10"/></svg></button>
             </form>
           </div>
 
