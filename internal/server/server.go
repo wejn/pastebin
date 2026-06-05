@@ -721,7 +721,8 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	pastes, err := s.store.List(store.ListParams{Owner: owner, SharedWith: sharedWith, Limit: limit + 1, Offset: offset})
 	if err != nil {
-		http.Error(w, "db error", http.StatusInternalServerError)
+		log.Printf("adminIndex List error: %v", err)
+		http.Error(w, "db error: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	hasMore := len(pastes) > limit
