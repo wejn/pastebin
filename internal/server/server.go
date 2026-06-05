@@ -69,6 +69,7 @@ func New(cfg *config.Config, st *store.Store) (*Server, error) {
 		},
 		"add1": func(n int) int { return n + 1 },
 		"sub1": func(n int) int { return n - 1 },
+		"not":  func(b bool) bool { return !b },
 	}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)

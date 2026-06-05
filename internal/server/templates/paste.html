@@ -58,10 +58,12 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
   <pre>{{.Body.String}}</pre>
   {{end}}
 
-  {{/* Inline file content — text or hex dump */}}
+  {{/* Inline file content — text or hex dump (skip if body already shown above) */}}
   {{if and .FilePath.Valid .FileContent.Valid}}
+  {{if not .Body.Valid}}
   {{if .IsHexDump}}<div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">hex dump</div>{{end}}
   <pre>{{.FileContent.String}}</pre>
+  {{end}}
   {{end}}
 
 </main>
