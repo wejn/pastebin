@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io"
@@ -318,6 +317,13 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
 			paste.IsHexDump = true
 		}
+	}
+
+	// If body looks binary, replace it with a hex dump.
+	if paste.Body.Valid && paste.Body.String != "" && !isPrintableText(paste.Body.String) {
+		paste.FileContent = sql.NullString{String: hexDumpBytes([]byte(paste.Body.String)), Valid: true}
+		paste.IsHexDump = true
+		paste.Body = sql.NullString{} // suppress normal body rendering
 	}
 
 	// Build view context — visibility/sharing info only shown to owner or admin.
@@ -637,25 +643,45 @@ func (s *Server) baseURL(r *http.Request) string {
 
 const hexDumpLimit = 64 * 1024 // 64 KB
 
-// hexDump produces xxd-style output for up to hexDumpLimit bytes of the file.
+// isPrintableText returns true if the string looks like human-readable text.
+// Allows tab, newline, CR, and printable ASCII/UTF-8; rejects if >5% are non-printable.
+func isPrintableText(s string) bool {
+	if len(s) == 0 {
+		return true
+	}
+	nonPrintable := 0
+	for _, b := range []byte(s) {
+		if b < 0x08 || (b >= 0x0e && b < 0x20 && b != 0x1b) {
+			// Control chars excluding tab(09), LF(0a), CR(0d), ESC(1b)
+			nonPrintable++
+		}
+	}
+	return float64(nonPrintable)/float64(len(s)) < 0.05
+}
+
+// hexDump reads up to hexDumpLimit bytes from a file and returns xxd-style output.
 func hexDump(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return "(could not read file)"
 	}
 	defer f.Close()
-
 	buf := make([]byte, hexDumpLimit)
 	n, _ := io.ReadFull(f, buf)
-	data := buf[:n]
-
-	// Check if file is larger than our limit
-	extra := make([]byte, 1)
 	truncated := false
-	if nr, _ := f.Read(extra); nr > 0 {
+	if extra := make([]byte, 1); func() int { nr, _ := f.Read(extra); return nr }() > 0 {
 		truncated = true
 	}
+	return hexDumpBytes(buf[:n]) + func() string {
+		if truncated {
+			return fmt.Sprintf("\n... truncated at %d bytes (full file available via download)", hexDumpLimit)
+		}
+		return ""
+	}()
+}
 
+// hexDumpBytes produces xxd-style output for a byte slice.
+func hexDumpBytes(data []byte) string {
 	var sb strings.Builder
 	for i := 0; i < len(data); i += 16 {
 		end := i + 16
@@ -663,23 +689,17 @@ func hexDump(path string) string {
 			end = len(data)
 		}
 		row := data[i:end]
-
-		// Offset
 		fmt.Fprintf(&sb, "%08x:  ", i)
-
-		// Hex bytes (two groups of 8)
 		for j := 0; j < 16; j++ {
 			if j == 8 {
 				sb.WriteString(" ")
 			}
 			if j < len(row) {
-				fmt.Fprintf(&sb, "%s ", hex.EncodeToString(row[j:j+1]))
+				fmt.Fprintf(&sb, "%02x ", row[j])
 			} else {
 				sb.WriteString("   ")
 			}
 		}
-
-		// ASCII
 		sb.WriteString(" |")
 		for _, b := range row {
 			if b >= 0x20 && b < 0x7f {
@@ -690,11 +710,6 @@ func hexDump(path string) string {
 		}
 		sb.WriteString("|\n")
 	}
-
-	if truncated {
-		fmt.Fprintf(&sb, "\n... truncated at %d bytes (full file available via download)", hexDumpLimit)
-	}
-
 	return sb.String()
 }
 
