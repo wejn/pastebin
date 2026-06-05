@@ -26,7 +26,7 @@ tr:hover td{background:var(--surface)}
 .badge{font-size:10px;padding:2px 6px;border-radius:3px;border:1px solid}
 .badge.admin{color:var(--accent);border-color:var(--accent)}
 .badge.disabled{color:#f06060;border-color:#f06060}
-.actions{display:flex;flex-direction:column;gap:8px}
+.actions{display:flex;flex-direction:column;gap:8px;min-width:160px}
 .pw-form{display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;flex-direction:column}
 .pw-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .pw-form input[type=password]{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:11px;padding:5px 8px;width:160px}
@@ -38,6 +38,7 @@ tr:hover td{background:var(--surface)}
 .disable-btn{background:none;border:1px solid transparent;color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:4px 10px;border-radius:3px}
 .disable-btn:hover{border-color:#f06060;color:#f06060}
 .form-error{font-size:11px;color:#f06060}
+td.actions{min-width:180px}
 .self-note{font-size:11px;color:var(--muted);font-style:italic}
 .create-form{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:16px;display:flex;flex-direction:column;gap:10px}
 .section-title{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
