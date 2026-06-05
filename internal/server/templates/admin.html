@@ -47,7 +47,7 @@ td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:middle
 tr:hover td{background:var(--surface)}
 .id{color:var(--accent);text-decoration:none}
 .id:hover{text-decoration:underline}
-.src-dot{font-size:8px;vertical-align:middle;margin-left:4px;cursor:default}
+.src-dot{font-size:8px;cursor:default}
 .src-dot.api{color:var(--accent)}
 .src-dot.inbox{color:#4a90d9}
 .owner{color:var(--muted)}
@@ -127,11 +127,9 @@ tr.row-expired td{opacity:.55}
     {{$expired := isPastExpiry .ExpiresAt}}
     <tr id="row-{{.ID}}"{{if $expired}} class="row-expired"{{end}}>
       <td>
-        <a class="id" href="/p/{{.ID}}">{{.ID}}</a>
-        {{if .SourceTokenKind.Valid}}
-          {{if eq .SourceTokenKind.String "inbox"}}<span class="src-dot inbox" title="via inbox{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>
-          {{else}}<span class="src-dot api" title="via api{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{end}}
-        {{end}}
+        <span style="display:inline-flex;align-items:center;gap:4px">
+          <a class="id" href="/p/{{.ID}}">{{.ID}}</a>{{if .SourceTokenKind.Valid}}{{if eq .SourceTokenKind.String "inbox"}}<span class="src-dot inbox" title="via inbox{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{else}}<span class="src-dot api" title="via api{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{end}}{{end}}
+        </span>
       </td>
       <td class="owner">{{if eq .Owner $.User.Username}}—{{else}}{{.Owner}}{{end}}</td>
       <td>{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</td>
