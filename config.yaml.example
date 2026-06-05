@@ -11,8 +11,10 @@ users:
     password_hash: "$2a$10$placeholder_replace_me"
     admin: true
     token: "alice-api-token-replace-me"
+    inbox_token: "alice-inbox-token-replace-me"
 
   - username: bob
     password_hash: "$2a$10$placeholder_replace_me"
     admin: false
     token: "bob-api-token-replace-me"
+    inbox_token: "bob-inbox-token-replace-me"

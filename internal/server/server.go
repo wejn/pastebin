@@ -79,6 +79,7 @@ func New(cfg *config.Config, st *store.Store) (*Server, error) {
 	s.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin", http.StatusFound)
 	})
+	s.mux.HandleFunc("POST /inbox/{token}", s.inboxCreate)
 	s.mux.HandleFunc("POST /api/paste", s.apiCreate)
 	s.mux.HandleFunc("DELETE /api/paste/{id}", s.apiDelete)
 	s.mux.HandleFunc("POST /api/paste/{id}/share", s.apiShareAdd)
@@ -139,6 +140,120 @@ func (s *Server) getPaste(id string, r *http.Request) (*store.Paste, error) {
 		return s.store.Get(id, user.Username)
 	}
 	return s.store.GetPublic(id)
+}
+
+// inboxCreate handles unauthenticated uploads via a per-user inbox token.
+// POST /inbox/{token}
+// Accepts same fields as /api/paste except public (always private).
+func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	user, ok := s.cfg.InboxByToken[token]
+	if !ok {
+		jsonErr(w, http.StatusUnauthorized, "invalid inbox token")
+		return
+	}
+
+	// Reuse apiCreate logic by temporarily setting the bearer user in context.
+	// Simpler: just inline the same logic with the resolved user.
+	if err := r.ParseMultipartForm(s.cfg.MaxFileSize + 1024); err != nil {
+		if err2 := r.ParseForm(); err2 != nil {
+			jsonErr(w, http.StatusBadRequest, "cannot parse request")
+			return
+		}
+	}
+
+	pasteID := newID()
+	bucket := filepath.Join(s.cfg.UploadsDir, pasteID[:2])
+	if err := os.MkdirAll(bucket, 0755); err != nil {
+		jsonErr(w, http.StatusInternalServerError, "cannot create upload dir")
+		return
+	}
+
+	var filePath, filename, contentType string
+	var fileSize int64
+
+	mf, mh, merr := r.FormFile("file")
+	bodyText := r.FormValue("body")
+
+	switch {
+	case merr == nil:
+		defer mf.Close()
+		if mh.Size > s.cfg.MaxFileSize {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
+			return
+		}
+		ext := filepath.Ext(mh.Filename)
+		dest := filepath.Join(bucket, pasteID+ext)
+		f, err := os.Create(dest)
+		if err != nil {
+			jsonErr(w, http.StatusInternalServerError, "cannot store file")
+			return
+		}
+		if _, err := io.Copy(f, mf); err != nil {
+			f.Close()
+			os.Remove(dest)
+			jsonErr(w, http.StatusInternalServerError, "cannot write file")
+			return
+		}
+		f.Close()
+		filePath = dest
+		filename = mh.Filename
+		contentType = mh.Header.Get("Content-Type")
+		if contentType == "" || contentType == "application/octet-stream" {
+			if ct := mime.TypeByExtension(ext); ct != "" {
+				contentType = ct
+			} else {
+				contentType = "application/octet-stream"
+			}
+		}
+		fileSize = mh.Size
+
+	case bodyText != "":
+		data := []byte(bodyText)
+		if int64(len(data)) > s.cfg.MaxFileSize {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
+			return
+		}
+		ext := ".txt"
+		if !isPrintableText(bodyText) {
+			ext = ".bin"
+			contentType = "application/octet-stream"
+		} else {
+			contentType = "text/plain; charset=utf-8"
+		}
+		dest := filepath.Join(bucket, pasteID+ext)
+		if err := os.WriteFile(dest, data, 0644); err != nil {
+			jsonErr(w, http.StatusInternalServerError, "cannot store file")
+			return
+		}
+		filePath = dest
+		filename = pasteID + ext
+		fileSize = int64(len(data))
+
+	default:
+		jsonErr(w, http.StatusUnprocessableEntity, "provide body or file")
+		return
+	}
+
+	p := store.CreateParams{
+		ID:          pasteID,
+		Owner:       user.Username,
+		Title:       strings.TrimSpace(r.FormValue("title")),
+		Filename:    filename,
+		ContentType: contentType,
+		FilePath:    filePath,
+		FileSize:    fileSize,
+		Public:      false, // inbox pastes are always private
+	}
+	if days, _ := strconv.Atoi(r.FormValue("ttl_days")); days > 0 {
+		p.ExpiresAt = time.Now().Add(time.Duration(days) * 24 * time.Hour)
+	}
+	if err := s.store.Create(p); err != nil {
+		jsonErr(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	base := s.baseURL(r)
+	jsonOK(w, map[string]string{"id": p.ID, "url": base + "/p/" + p.ID})
 }
 
 // ---- API -------------------------------------------------------------------
@@ -550,10 +665,13 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "admin.html", map[string]interface{}{
-		"User":    user,
-		"Pastes":  pastes,
-		"Page":    page,
-		"HasMore": hasMore,
+		"User":       user,
+		"Pastes":     pastes,
+		"Page":       page,
+		"HasMore":    hasMore,
+		"APIToken":   user.Token,
+		"InboxToken": user.InboxToken,
+		"BaseURL":    s.baseURL(r),
 	})
 }
 

@@ -12,22 +12,23 @@ type User struct {
 	Username     string `yaml:"username"`
 	PasswordHash string `yaml:"password_hash"`
 	IsAdmin      bool   `yaml:"admin"`
-	// Token is derived at load time: users can also authenticate via Bearer token
-	Token string `yaml:"token"`
+	Token        string `yaml:"token"`
+	InboxToken   string `yaml:"inbox_token"`
 }
 
 type Config struct {
-	ListenAddr  string `yaml:"listen_addr"`
-	BaseURL     string `yaml:"base_url"`
+	ListenAddr   string `yaml:"listen_addr"`
+	BaseURL      string `yaml:"base_url"`
 	DatabasePath string `yaml:"database_path"`
-	UploadsDir  string `yaml:"uploads_dir"`
-	MaxFileSize int64  `yaml:"max_file_size"`
-	SecretKey   string `yaml:"secret_key"`
-	Users       []User `yaml:"users"`
+	UploadsDir   string `yaml:"uploads_dir"`
+	MaxFileSize  int64  `yaml:"max_file_size"`
+	SecretKey    string `yaml:"secret_key"`
+	Users        []User `yaml:"users"`
 
 	// derived
-	UsersByName  map[string]*User
-	UsersByToken map[string]*User
+	UsersByName   map[string]*User
+	UsersByToken  map[string]*User
+	InboxByToken  map[string]*User
 }
 
 func Load(path string) (*Config, error) {
@@ -63,6 +64,7 @@ func Load(path string) (*Config, error) {
 
 	cfg.UsersByName = make(map[string]*User, len(cfg.Users))
 	cfg.UsersByToken = make(map[string]*User, len(cfg.Users))
+	cfg.InboxByToken = make(map[string]*User, len(cfg.Users))
 	for i := range cfg.Users {
 		u := &cfg.Users[i]
 		if u.Username == "" {
@@ -74,6 +76,9 @@ func Load(path string) (*Config, error) {
 		cfg.UsersByName[u.Username] = u
 		if u.Token != "" {
 			cfg.UsersByToken[u.Token] = u
+		}
+		if u.InboxToken != "" {
+			cfg.InboxByToken[u.InboxToken] = u
 		}
 	}
 

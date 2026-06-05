@@ -15,6 +15,29 @@ header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;alig
 button.logout,button.theme-toggle{background:none;border:none;cursor:pointer;font-family:inherit;font-size:12px;color:var(--muted)}
 button.logout:hover,button.theme-toggle:hover{color:var(--text)}
 main{max-width:1100px;margin:0 auto;padding:24px}
+
+/* Upload form */
+.upload-toggle{background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);font-size:12px;padding:4px 12px;cursor:pointer;margin-bottom:12px}
+.upload-toggle:hover{color:var(--text);border-color:#888}
+.upload-form{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:16px;margin-bottom:16px;display:none;flex-direction:column;gap:10px}
+.upload-form.open{display:flex}
+.upload-form textarea{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:12px;padding:10px;resize:vertical;min-height:80px;width:100%}
+.upload-form textarea:focus{outline:none;border-color:var(--accent)}
+.upload-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.upload-form input[type=text]{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:12px;padding:6px 10px;flex:1;min-width:140px}
+.upload-form input[type=text]:focus{outline:none;border-color:var(--accent)}
+.upload-form input[type=file]{font-size:12px;color:var(--muted)}
+.upload-form label{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer}
+.upload-form label input[type=checkbox]{cursor:pointer}
+.upload-btn{background:var(--accent);color:#0f0f0f;border:none;border-radius:4px;padding:6px 16px;font-family:var(--mono);font-size:12px;font-weight:600;cursor:pointer}
+.upload-status{font-size:11px;color:var(--muted)}
+.upload-status a{color:var(--accent)}
+.drop-hint{font-size:11px;color:var(--muted);text-align:center;padding:6px;border:1px dashed var(--border);border-radius:4px}
+.drop-hint.active{border-color:var(--accent);color:var(--accent)}
+.inbox-url{font-size:11px;color:var(--muted);word-break:break-all}
+.inbox-url a{color:var(--muted)}
+.inbox-url a:hover{color:var(--text)}
+
 table{width:100%;border-collapse:collapse;font-size:12px}
 th{text-align:left;padding:8px 12px;color:var(--muted);border-bottom:1px solid var(--border);font-weight:400}
 td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
@@ -58,6 +81,25 @@ tr:hover td{background:var(--surface)}
     <span>page {{.Page}}</span>
     {{if .HasMore}}<a href="/admin?page={{add1 .Page}}">next &rarr;</a>{{end}}
   </div>
+
+  {{if .APIToken}}
+  <button class="upload-toggle" onclick="document.getElementById('upform').classList.toggle('open')">+ new paste</button>
+  <div class="upload-form" id="upform">
+    <div class="drop-hint" id="drophint">drag & drop a file here, or paste from clipboard (^V)</div>
+    <textarea id="uptext" placeholder="paste text here..."></textarea>
+    <div class="upload-row">
+      <input type="text" id="uptitle" placeholder="title (optional)">
+      <input type="file" id="upfile">
+      <label><input type="checkbox" id="uppublic"> public</label>
+      <button class="upload-btn" onclick="doUpload()">upload</button>
+      <span class="upload-status" id="upstatus"></span>
+    </div>
+    {{if .InboxToken}}
+    <div class="inbox-url">inbox: <a href="/inbox/{{.InboxToken}}"">{{.BaseURL}}/inbox/{{.InboxToken}}</a></div>
+    {{end}}
+  </div>
+  {{end}}
+
   <table>
     <thead><tr>
       <th>id</th>
@@ -109,6 +151,88 @@ tr:hover td{background:var(--surface)}
   </div>
 </main>
 <script>
+const API_TOKEN = {{.APIToken | printf "%q"}};
+
+async function doUpload(file, textOverride) {
+  const status = document.getElementById('upstatus');
+  status.textContent = 'uploading...';
+  const fd = new FormData();
+  const title = document.getElementById('uptitle').value.trim();
+  const pub = document.getElementById('uppublic').checked;
+  if (title) fd.append('title', title);
+  if (pub) fd.append('public', 'true');
+
+  if (file) {
+    fd.append('file', file);
+  } else {
+    const text = textOverride !== undefined ? textOverride : document.getElementById('uptext').value;
+    if (!text) { status.textContent = 'nothing to upload'; return; }
+    fd.append('body', text);
+  }
+
+  const r = await fetch('/api/paste', {
+    method: 'POST',
+    headers: {'Authorization': 'Bearer ' + API_TOKEN},
+    body: fd
+  });
+  const data = await r.json();
+  if (r.ok) {
+    status.innerHTML = '<a href="' + data.url + '" target="_blank">' + data.url + '</a>';
+    document.getElementById('uptext').value = '';
+    document.getElementById('upfile').value = '';
+    document.getElementById('uptitle').value = '';
+    setTimeout(() => location.reload(), 1200);
+  } else {
+    status.textContent = 'error: ' + (data.error || r.status);
+  }
+}
+
+// File input change
+document.getElementById('upfile')?.addEventListener('change', function() {
+  if (this.files[0]) doUpload(this.files[0]);
+});
+
+// Drag and drop
+const hint = document.getElementById('drophint');
+if (hint) {
+  document.addEventListener('dragover', e => { e.preventDefault(); hint.classList.add('active'); });
+  document.addEventListener('dragleave', () => hint.classList.remove('active'));
+  document.addEventListener('drop', e => {
+    e.preventDefault();
+    hint.classList.remove('active');
+    const f = e.dataTransfer.files[0];
+    if (f) {
+      document.getElementById('upform').classList.add('open');
+      doUpload(f);
+    }
+  });
+}
+
+// Ctrl+V / Cmd+V paste
+document.addEventListener('paste', e => {
+  // Don't intercept if user is typing in a focused input/textarea
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+  const items = e.clipboardData.items;
+  for (const item of items) {
+    if (item.kind === 'file') {
+      e.preventDefault();
+      document.getElementById('upform').classList.add('open');
+      doUpload(item.getAsFile());
+      return;
+    }
+  }
+  // Text — put in textarea and open form
+  const text = e.clipboardData.getData('text/plain');
+  if (text) {
+    e.preventDefault();
+    document.getElementById('upform').classList.add('open');
+    document.getElementById('uptext').value = text;
+    document.getElementById('uptext').focus();
+  }
+});
+
 async function toggle(id, pub) {
   const fd = new FormData();
   fd.append("public", pub);
