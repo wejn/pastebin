@@ -21,6 +21,10 @@ pre{background:var(--surface);border:1px solid var(--border);border-radius:6px;p
 .file-meta .file-icon{font-size:18px}
 .file-meta .file-name{color:var(--text)}
 footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted);font-family:var(--mono)}
+.badge{display:inline-block;font-size:10px;font-family:var(--mono);padding:2px 7px;border-radius:3px;border:1px solid}
+.badge.public{color:var(--accent);border-color:var(--accent)}
+.badge.private{color:var(--muted);border-color:var(--border)}
+.badge.shared{color:#7eb8f7;border-color:#7eb8f7}
 </style>
 </head>
 <body>
@@ -30,6 +34,10 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
     <span>{{.ID}}</span>
     <span>{{fmtTime .CreatedAt}} UTC</span>
     {{if .ExpiresAt.Valid}}<span>expires {{.ExpiresAt.String | fmtTime}}</span>{{end}}
+    {{if .IsOwner}}
+      {{if .Public}}<span class="badge public">public</span>{{else}}<span class="badge private">private</span>{{end}}
+      {{if .SharedWith}}<span class="badge shared">shared with {{range $i, $u := .SharedWith}}{{if $i}}, {{end}}{{$u}}{{end}}</span>{{end}}
+    {{end}}
   </span>
 </header>
 <main>

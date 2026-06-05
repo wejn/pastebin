@@ -293,7 +293,8 @@ func (s *Server) apiShareList(w http.ResponseWriter, r *http.Request) {
 // ---- Public views ----------------------------------------------------------
 
 func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
-	paste, err := s.getPaste(r.PathValue("id"), r)
+	id := r.PathValue("id")
+	paste, err := s.getPaste(id, r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
@@ -312,8 +313,21 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			paste.IsHexDump = true
 		}
 	}
+
+	// Build view context — visibility/sharing info only shown to owner or admin.
+	type pasteView struct {
+		*store.Paste
+		IsOwner    bool
+		SharedWith []string
+	}
+	view := pasteView{Paste: paste}
+	if user := s.resolveUser(r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {
+		view.IsOwner = true
+		view.SharedWith, _ = s.store.ListShares(id)
+	}
+
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	s.render(w, "paste.html", paste)
+	s.render(w, "paste.html", view)
 }
 
 // pasteRaw serves the text body as text/plain, or for file-only pastes
