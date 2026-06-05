@@ -37,17 +37,18 @@ def load_config():
     except FileNotFoundError:
         pass
 
-    url   = os.environ.get("PBIN_URL")   or cfg.get("PBIN_URL")   or ""
-    token = os.environ.get("PBIN_TOKEN") or cfg.get("PBIN_TOKEN") or ""
-    return url.rstrip("/"), token
+    url         = os.environ.get("PBIN_URL")         or cfg.get("PBIN_URL")         or ""
+    token       = os.environ.get("PBIN_TOKEN")       or cfg.get("PBIN_TOKEN")       or ""
+    inbox_token = os.environ.get("PBIN_INBOX_TOKEN") or cfg.get("PBIN_INBOX_TOKEN") or ""
+    return url.rstrip("/"), token, inbox_token
 
 
-def require_config(url, token):
+def require_config(url, token, label="PBIN_TOKEN"):
     missing = []
     if not url:
         missing.append("PBIN_URL")
     if not token:
-        missing.append("PBIN_TOKEN")
+        missing.append(label)
     if missing:
         die(f"missing config: {', '.join(missing)}\n"
             f"Set in ~/.config/pbin/rc or as environment variables.")
@@ -110,6 +111,22 @@ def api_request(method, url, token, body=None, content_type=None):
         return e.code, payload
 
 
+def api_request_noauth(method, url, body=None, content_type=None):
+    headers = {}
+    if content_type:
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        try:
+            payload = json.loads(e.read())
+        except Exception:
+            payload = {"error": e.reason}
+        return e.code, payload
+
+
 def die(msg, code=1):
     print(f"pbin: {msg}", file=sys.stderr)
     sys.exit(code)
@@ -145,6 +162,39 @@ def cmd_create(args, url, token):
         body, ct = multipart_body(fields, ("file", "stdin.txt", data))
 
     status, resp = api_request("POST", f"{url}/api/paste", token, body, ct)
+    if status != 200:
+        die(f"server error {status}: {resp.get('error', resp)}")
+
+    paste_url = resp.get("url", "")
+    paste_id  = resp.get("id", "")
+    if args.id_only:
+        print(paste_id)
+    else:
+        print(paste_url)
+
+
+def cmd_inbox(args, url, inbox_token):
+    fields = {}
+    if args.title:
+        fields["title"] = args.title
+    if args.ttl:
+        fields["ttl_days"] = str(args.ttl)
+
+    if args.file and args.file != "-":
+        path = Path(args.file)
+        if not path.exists():
+            die(f"file not found: {args.file}")
+        data = path.read_bytes()
+        body, ct = multipart_body(fields, ("file", path.name, data))
+    else:
+        if sys.stdin.isatty() and not args.file:
+            die("provide a file or pipe data via stdin")
+        data = sys.stdin.buffer.read()
+        if not data:
+            die("no input")
+        body, ct = multipart_body(fields, ("file", "stdin.txt", data))
+
+    status, resp = api_request_noauth("POST", f"{url}/inbox/{inbox_token}", body, ct)
     if status != 200:
         die(f"server error {status}: {resp.get('error', resp)}")
 
@@ -198,29 +248,28 @@ def cmd_share_remove(args, url, token):
 # ---------------------------------------------------------------------------
 
 USAGE = """\
-usage: pbin [OPTIONS] [FILE]          upload (default)
+usage: pbin [OPTIONS] [FILE]          upload
        pbin -d ID                     delete
        pbin share ID [-a USER]        manage sharing
                [-r USER]
 
-options (upload):
+options:
   FILE                file to upload (omit or - for stdin)
   -t, --title TITLE   paste title
-  -p, --public        make paste public
+  -p, --public        make paste public  (not available with inbox-only config)
   -x, --ttl DAYS      expire after N days
   --id-only           print only the paste ID
-
-options (delete):
-  -d, --delete ID     delete paste by ID
+  -d, --delete ID     delete paste by ID (not available with inbox-only config)
 
 subcommand share:
-  ID                  paste ID
+  ID                  paste ID           (not available with inbox-only config)
   -a, --add USER      grant access
   -r, --remove USER   revoke access
 
-config (~/.config/pbin/rc or env vars PBIN_URL / PBIN_TOKEN):
+config (~/.config/pbin/rc or env vars PBIN_URL / PBIN_TOKEN / PBIN_INBOX_TOKEN):
   PBIN_URL=https://paste.example.com
-  PBIN_TOKEN=your-api-token
+  PBIN_TOKEN=your-api-token             # full access
+  PBIN_INBOX_TOKEN=your-inbox-token     # upload-only; used automatically if PBIN_TOKEN unset
 """
 
 
@@ -256,9 +305,15 @@ def parse_upload_or_delete(argv):
 
 def main():
     argv = sys.argv[1:]
-    url, token = load_config()
+    url, token, inbox_token = load_config()
+
+    # inbox-only mode: PBIN_INBOX_TOKEN set, PBIN_TOKEN not set.
+    # Transparently use the inbox endpoint; nerf delete/share.
+    inbox_only = inbox_token and not token
 
     if argv and argv[0] == "share":
+        if inbox_only:
+            die("share management requires PBIN_TOKEN (not available with inbox-only config)")
         args = parse_share(argv[1:])
         require_config(url, token)
         if args.add_user:
@@ -272,7 +327,6 @@ def main():
         return
 
     if not argv:
-        # bare invocation with no args and no stdin — print usage
         if sys.stdin.isatty():
             print(USAGE, end="")
             sys.exit(0)
@@ -280,13 +334,22 @@ def main():
     args = parse_upload_or_delete(argv)
 
     if args.delete_id:
+        if inbox_only:
+            die("delete requires PBIN_TOKEN (not available with inbox-only config)")
         require_config(url, token)
         args.id = args.delete_id
         cmd_delete(args, url, token)
         return
 
-    require_config(url, token)
-    cmd_create(args, url, token)
+    if getattr(args, "public", False) and inbox_only:
+        die("--public is not available with inbox tokens (inbox pastes are always private)")
+
+    if inbox_only:
+        require_config(url, inbox_token, label="PBIN_INBOX_TOKEN")
+        cmd_inbox(args, url, inbox_token)
+    else:
+        require_config(url, token)
+        cmd_create(args, url, token)
 
 
 if __name__ == "__main__":

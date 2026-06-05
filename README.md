@@ -142,8 +142,9 @@ mkdir -p ~/.config/pbin
 cat > ~/.config/pbin/rc <<'EOF'
 PBIN_URL=https://paste.example.com
 PBIN_TOKEN=your-api-token
+PBIN_INBOX_TOKEN=your-inbox-token   # optional
 EOF
-# or use env vars: PBIN_URL, PBIN_TOKEN, PBIN_RC (custom rc path)
+# or use env vars: PBIN_URL, PBIN_TOKEN, PBIN_INBOX_TOKEN, PBIN_RC (custom rc path)
 
 # Upload
 echo "hello" | pbin                    # paste stdin
@@ -161,6 +162,8 @@ pbin share abc12345                    # list who has access
 pbin share abc12345 -a bob             # grant bob access
 pbin share abc12345 -r bob             # revoke bob's access
 ```
+
+If only `PBIN_INBOX_TOKEN` is set (no `PBIN_TOKEN`), the CLI operates in inbox-only mode: uploads work as normal but are always private, and delete/share/`--public` are unavailable. Useful for machines that should only be able to drop files, not manage them.
 
 ---
 
