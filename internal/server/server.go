@@ -79,6 +79,7 @@ func New(cfg *config.Config, st *store.Store) (*Server, error) {
 	s.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin", http.StatusFound)
 	})
+	s.mux.HandleFunc("GET /inbox/{token}", s.inboxPage)
 	s.mux.HandleFunc("POST /inbox/{token}", s.inboxCreate)
 	s.mux.HandleFunc("POST /api/paste", s.apiCreate)
 	s.mux.HandleFunc("DELETE /api/paste/{id}", s.apiDelete)
@@ -140,6 +141,21 @@ func (s *Server) getPaste(id string, r *http.Request) (*store.Paste, error) {
 		return s.store.Get(id, user.Username)
 	}
 	return s.store.GetPublic(id)
+}
+
+// inboxPage renders a public upload form for a given inbox token.
+func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	user, ok := s.cfg.InboxByToken[token]
+	if !ok {
+		http.Error(w, "invalid inbox token", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.render(w, "inbox.html", map[string]interface{}{
+		"Token":    token,
+		"Username": user.Username,
+	})
 }
 
 // inboxCreate handles unauthenticated uploads via a per-user inbox token.
