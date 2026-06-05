@@ -543,7 +543,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 	// Text body takes priority (legacy body-column pastes)
 	if paste.Body.Valid && paste.Body.String != "" {
 		data := []byte(paste.Body.String)
-		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if isPrintableText(paste.Body.String) {
 			name := paste.ID + ".txt"
@@ -582,7 +582,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		}
 		defer f.Close()
 
-		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Type", ct)
 
