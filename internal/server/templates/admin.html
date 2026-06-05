@@ -151,7 +151,7 @@ tr.row-expired td{opacity:.55}
         {{if $canManage}}
         <div style="display:flex;gap:4px;align-items:center">
           <form method="POST" action="/admin/paste/{{.ID}}/extend" style="display:flex;gap:4px;align-items:center">
-            <input type="number" name="days" value="30" min="1" max="3650" class="days-input" title="extend by N days">
+            <input type="number" name="days" value="7" min="1" max="3650" class="days-input" title="extend by N days">
             <button type="submit" class="extend-btn" title="extend expiry">+</button>
           </form>
           <form method="POST" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('delete?')">
