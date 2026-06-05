@@ -194,33 +194,49 @@ def cmd_share_remove(args, url, token):
 
 
 # ---------------------------------------------------------------------------
-# Argument parser
+# Argument parsers — one per mode, dispatched before argparse sees argv
 # ---------------------------------------------------------------------------
 
-def build_parser():
-    p = argparse.ArgumentParser(
-        prog="pbin",
-        description="CLI client for pbin.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-examples:
-  echo "hello" | pbin                    paste stdin
-  pbin file.txt                          paste a file
-  pbin -t "my title" -p file.txt         titled, public
-  pbin -x 7 file.txt                     expires in 7 days
-  pbin --id-only file.txt                print only the paste ID
-  pbin -d abc12345                       delete a paste
-  pbin share abc12345                    list who has access
-  pbin share abc12345 -a bob             grant bob access
-  pbin share abc12345 -r bob             revoke bob's access
+USAGE = """\
+usage: pbin [OPTIONS] [FILE]          upload (default)
+       pbin -d ID                     delete
+       pbin share ID [-a USER]        manage sharing
+               [-r USER]
 
-config (~/.config/pbin/rc):
+options (upload):
+  FILE                file to upload (omit or - for stdin)
+  -t, --title TITLE   paste title
+  -p, --public        make paste public
+  -x, --ttl DAYS      expire after N days
+  --id-only           print only the paste ID
+
+options (delete):
+  -d, --delete ID     delete paste by ID
+
+subcommand share:
+  ID                  paste ID
+  -a, --add USER      grant access
+  -r, --remove USER   revoke access
+
+config (~/.config/pbin/rc or env vars PBIN_URL / PBIN_TOKEN):
   PBIN_URL=https://paste.example.com
   PBIN_TOKEN=your-api-token
-        """,
-    )
+"""
 
-    # Upload (default action)
+
+def parse_share(argv):
+    p = argparse.ArgumentParser(prog="pbin share", add_help=True)
+    p.add_argument("id", help="paste ID")
+    p.add_argument("-a", "--add", metavar="USER", dest="add_user",
+                   help="grant access to USER")
+    p.add_argument("-r", "--remove", metavar="USER", dest="remove_user",
+                   help="revoke access from USER")
+    return p.parse_args(argv)
+
+
+def parse_upload_or_delete(argv):
+    p = argparse.ArgumentParser(prog="pbin", add_help=True,
+                                usage=USAGE)
     p.add_argument("file", nargs="?", metavar="FILE",
                    help="file to upload (omit or - for stdin)")
     p.add_argument("-t", "--title", metavar="TITLE", help="paste title")
@@ -229,21 +245,9 @@ config (~/.config/pbin/rc):
                    help="expire after N days")
     p.add_argument("--id-only", action="store_true",
                    help="print only the paste ID, not the full URL")
-
-    # Delete
     p.add_argument("-d", "--delete", metavar="ID", dest="delete_id",
                    help="delete a paste by ID")
-
-    # Share subcommand
-    sub = p.add_subparsers(dest="subcommand")
-    sh = sub.add_parser("share", help="manage paste sharing")
-    sh.add_argument("id", help="paste ID")
-    sh.add_argument("-a", "--add", metavar="USER", dest="add_user",
-                    help="grant access to USER")
-    sh.add_argument("-r", "--remove", metavar="USER", dest="remove_user",
-                    help="revoke access from USER")
-
-    return p
+    return p.parse_args(argv)
 
 
 # ---------------------------------------------------------------------------
@@ -251,11 +255,11 @@ config (~/.config/pbin/rc):
 # ---------------------------------------------------------------------------
 
 def main():
-    parser = build_parser()
-    args = parser.parse_args()
+    argv = sys.argv[1:]
     url, token = load_config()
 
-    if args.subcommand == "share":
+    if argv and argv[0] == "share":
+        args = parse_share(argv[1:])
         require_config(url, token)
         if args.add_user:
             args.username = args.add_user
@@ -267,13 +271,20 @@ def main():
             cmd_share_list(args, url, token)
         return
 
+    if not argv:
+        # bare invocation with no args and no stdin — print usage
+        if sys.stdin.isatty():
+            print(USAGE, end="")
+            sys.exit(0)
+
+    args = parse_upload_or_delete(argv)
+
     if args.delete_id:
         require_config(url, token)
         args.id = args.delete_id
         cmd_delete(args, url, token)
         return
 
-    # Default: create
     require_config(url, token)
     cmd_create(args, url, token)
 
