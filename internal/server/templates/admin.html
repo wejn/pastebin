@@ -304,8 +304,8 @@ body.card-select-mode .card-list{padding-bottom:180px}
       <td>
         {{if $canManage}}
         <button class="toggle{{if .Public}} public{{end}}" id="toggle-{{.ID}}"
-          onclick="toggle('{{.ID}}',{{if .Public}}false{{else}}true{{end}})">
-          {{if .Public}}public{{else}}private{{end}}
+          onclick="toggle('{{.ID}}',{{if .Public}}false{{else}}true{{end}})" title="{{if .Public}}make private{{else}}make public{{end}}">
+          {{if .Public}}<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>{{else}}<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>{{end}}
         </button>
         {{else}}
         <span class="muted-text">{{if .Public}}public{{else}}private{{end}}</span>
@@ -325,7 +325,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
           </form>
           {{if .ExpiresAt.Valid}}
           <form method="POST" action="/admin/paste/{{.ID}}/unexpire">
-            <button type="submit" class="extend-btn" title="remove expiry"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M12 6v6l3 3"/><circle cx="12" cy="12" r="10"/><line x1="15" y1="15" x2="19" y2="19"/><line x1="19" y1="15" x2="15" y2="19"/></svg></button>
+            <button type="submit" class="extend-btn" title="remove expiry"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/><line x1="9" y1="17" x2="15" y2="17"/></svg></button>
           </form>
           {{end}}
           <form method="POST" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('delete?')">
@@ -363,8 +363,8 @@ body.card-select-mode .card-list{padding-bottom:180px}
       <div class="card-actions-inline">
         {{if $canManage}}
         <button class="toggle{{if .Public}} public{{end}}" id="ctoggle-{{.ID}}"
-          onclick="toggle('{{.ID}}',{{if .Public}}false{{else}}true{{end}},true)">
-          {{if .Public}}public{{else}}private{{end}}
+          onclick="toggle('{{.ID}}',{{if .Public}}false{{else}}true{{end}},true)" title="{{if .Public}}make private{{else}}make public{{end}}">
+          {{if .Public}}<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>{{else}}<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>{{end}}
         </button>
         {{else}}
         <span class="muted-text">{{if .Public}}public{{else}}private{{end}}</span>
@@ -400,7 +400,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
           </div>
           {{if .ExpiresAt.Valid}}
           <form method="POST" action="/admin/paste/{{.ID}}/unexpire">
-            <button type="submit" style="width:100%" title="remove expiry"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v6l3 3"/><circle cx="12" cy="12" r="10"/><line x1="15" y1="15" x2="19" y2="19"/><line x1="19" y1="15" x2="15" y2="19"/></svg> remove expiry</button>
+            <button type="submit" style="width:100%" title="remove expiry"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/><line x1="9" y1="17" x2="15" y2="17"/></svg> remove expiry</button>
           </form>
           {{end}}
         </div>
@@ -421,6 +421,9 @@ body.card-select-mode .card-list{padding-bottom:180px}
 </main>
 <script>
 const API_TOKEN = "{{.APIToken}}";
+// pre-baked SVG strings for dynamic updates
+const _EYE_ON  = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+const _EYE_OFF = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
 
 // ---------------------------------------------------------------------------
 // Upload form
@@ -496,9 +499,9 @@ async function toggle(id, pub, isCard) {
   const r = await fetch("/admin/paste/"+id, {method:"PUT", body:fd});
   if (r.ok) {
     const btn = document.getElementById("toggle-"+id);
-    if (btn) { btn.textContent = pub?"public":"private"; btn.className=pub?"toggle public":"toggle"; btn.setAttribute("onclick","toggle('"+id+"',"+!pub+")"); }
+    if (btn) { btn.innerHTML=pub?_EYE_ON:_EYE_OFF; btn.className=pub?"toggle public":"toggle"; btn.setAttribute("onclick","toggle('"+id+"',"+!pub+")"); btn.title=pub?"make private":"make public"; }
     const cbtn = document.getElementById("ctoggle-"+id);
-    if (cbtn) { cbtn.textContent=pub?"public":"private"; cbtn.className=pub?"toggle public":"toggle"; cbtn.setAttribute("onclick","toggle('"+id+"',"+!pub+",true)"); }
+    if (cbtn) { cbtn.innerHTML=pub?_EYE_ON:_EYE_OFF; cbtn.className=pub?"toggle public":"toggle"; cbtn.setAttribute("onclick","toggle('"+id+"',"+!pub+",true)"); cbtn.title=pub?"make private":"make public"; }
     // keep data-public in sync for bulk ops
     const row = document.querySelector('tr[data-id="'+id+'"]');
     if (row) row.dataset.public = pub ? "true" : "false";
@@ -595,9 +598,9 @@ async function bulkSetPublic(pub) {
       ok++;
       row.dataset.public = pub ? "true" : "false";
       const btn = document.getElementById('toggle-'+id);
-      if (btn) { btn.textContent=pub?"public":"private"; btn.className=pub?"toggle public":"toggle"; btn.setAttribute("onclick","toggle('"+id+"',"+!pub+")"); }
+      if (btn) { btn.innerHTML=pub?_EYE_ON:_EYE_OFF; btn.className=pub?"toggle public":"toggle"; btn.setAttribute("onclick","toggle('"+id+"',"+!pub+")"); btn.title=pub?"make private":"make public"; }
       const cbtn = document.getElementById('ctoggle-'+id);
-      if (cbtn) { cbtn.textContent=pub?"public":"private"; cbtn.className=pub?"toggle public":"toggle"; cbtn.setAttribute("onclick","toggle('"+id+"',"+!pub+",true)"); }
+      if (cbtn) { cbtn.innerHTML=pub?_EYE_ON:_EYE_OFF; cbtn.className=pub?"toggle public":"toggle"; cbtn.setAttribute("onclick","toggle('"+id+"',"+!pub+",true)"); cbtn.title=pub?"make private":"make public"; }
     } else { fail++; }
   }
   setProgress(ok + ' updated' + (fail ? ', ' + fail + ' failed' : ''), fail > 0);
