@@ -104,6 +104,32 @@ func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	}
 }
 
+// resolveUser returns the authenticated user from either a session cookie or
+// Bearer token. Returns nil for unauthenticated requests.
+func (s *Server) resolveUser(r *http.Request) *config.User {
+	if u := auth.BearerUser(r, s.cfg); u != nil {
+		return u
+	}
+	sess := auth.GetSession(r, s.cfg.SecretKey)
+	if sess == nil {
+		return nil
+	}
+	u, ok := s.cfg.UsersByName[sess.Username]
+	if !ok {
+		return nil
+	}
+	return u
+}
+
+// getPaste fetches a paste, respecting the requesting user's access level.
+func (s *Server) getPaste(id string, r *http.Request) (*store.Paste, error) {
+	user := s.resolveUser(r)
+	if user != nil {
+		return s.store.Get(id, user.Username)
+	}
+	return s.store.GetPublic(id)
+}
+
 // ---- API -------------------------------------------------------------------
 
 func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +163,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := io.Copy(f, mf); err != nil {
 			f.Close()
+			os.Remove(dest)
 			jsonErr(w, http.StatusInternalServerError, "cannot write file")
 			return
 		}
@@ -145,7 +172,11 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		filename = mh.Filename
 		contentType = mh.Header.Get("Content-Type")
 		if contentType == "" || contentType == "application/octet-stream" {
-			contentType = mime.TypeByExtension(ext)
+			if ct := mime.TypeByExtension(ext); ct != "" {
+				contentType = ct
+			} else {
+				contentType = "application/octet-stream"
+			}
 		}
 		fileSize = mh.Size
 	}
@@ -259,15 +290,7 @@ func (s *Server) apiShareList(w http.ResponseWriter, r *http.Request) {
 // ---- Public views ----------------------------------------------------------
 
 func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	user := s.sessionUser(r)
-	var paste *store.Paste
-	var err error
-	if user != nil {
-		paste, err = s.store.Get(id, user.Username)
-	} else {
-		paste, err = s.store.GetPublic(id)
-	}
+	paste, err := s.getPaste(r.PathValue("id"), r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
@@ -276,57 +299,91 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "paste.html", paste)
 }
 
+// pasteRaw serves the text body as text/plain, or for file-only pastes
+// streams the file inline (browser decides whether to display or download).
 func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	user := s.sessionUser(r)
-	var paste *store.Paste
-	var err error
-	if user != nil {
-		paste, err = s.store.Get(id, user.Username)
-	} else {
-		paste, err = s.store.GetPublic(id)
-	}
+	paste, err := s.getPaste(r.PathValue("id"), r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
-	if !paste.Body.Valid {
-		http.Error(w, "no text body", http.StatusNotFound)
+
+	// Text body takes priority
+	if paste.Body.Valid && paste.Body.String != "" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write([]byte(paste.Body.String))
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte(paste.Body.String))
+
+	// File — serve inline
+	if paste.FilePath.Valid {
+		ct := "application/octet-stream"
+		if paste.ContentType.Valid && paste.ContentType.String != "" {
+			ct = paste.ContentType.String
+		}
+		f, err := os.Open(paste.FilePath.String)
+		if err != nil {
+			http.Error(w, "file not found", http.StatusNotFound)
+			return
+		}
+		defer f.Close()
+		w.Header().Set("Content-Type", ct)
+		if paste.FileSize.Valid {
+			w.Header().Set("Content-Length", strconv.FormatInt(paste.FileSize.Int64, 10))
+		}
+		io.Copy(w, f)
+		return
+	}
+
+	http.Error(w, "no content", http.StatusNotFound)
 }
 
+// pasteDownload forces a file download with Content-Disposition: attachment.
 func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	user := s.sessionUser(r)
-	var paste *store.Paste
-	var err error
-	if user != nil {
-		paste, err = s.store.Get(id, user.Username)
-	} else {
-		paste, err = s.store.GetPublic(id)
-	}
+	paste, err := s.getPaste(r.PathValue("id"), r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
+
 	if !paste.FilePath.Valid {
+		// No file — offer the text body as a download
+		if paste.Body.Valid {
+			name := paste.ID + ".txt"
+			if paste.Title.Valid && paste.Title.String != "" {
+				name = paste.Title.String + ".txt"
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+			w.Write([]byte(paste.Body.String))
+			return
+		}
 		http.Error(w, "no file", http.StatusNotFound)
 		return
 	}
+
 	ct := "application/octet-stream"
 	if paste.ContentType.Valid && paste.ContentType.String != "" {
 		ct = paste.ContentType.String
 	}
-	name := "download"
-	if paste.Filename.Valid {
+	name := filepath.Base(paste.FilePath.String)
+	if paste.Filename.Valid && paste.Filename.String != "" {
 		name = paste.Filename.String
 	}
+
+	f, err := os.Open(paste.FilePath.String)
+	if err != nil {
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
-	http.ServeFile(w, r, paste.FilePath.String)
+	if paste.FileSize.Valid {
+		w.Header().Set("Content-Length", strconv.FormatInt(paste.FileSize.Int64, 10))
+	}
+	io.Copy(w, f)
 }
 
 // ---- Admin -----------------------------------------------------------------
@@ -492,23 +549,16 @@ func (s *Server) adminShareRemove(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/paste/"+id+"/share", http.StatusFound)
 }
 
-// ---- Helpers ---------------------------------------------------------------
+// ---- Auth helpers ----------------------------------------------------------
 
-func (s *Server) sessionUser(r *http.Request) *config.User {
+func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.User {
 	sess := auth.GetSession(r, s.cfg.SecretKey)
 	if sess == nil {
+		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
 	u, ok := s.cfg.UsersByName[sess.Username]
 	if !ok {
-		return nil
-	}
-	return u
-}
-
-func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.User {
-	u := s.sessionUser(r)
-	if u == nil {
 		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
@@ -523,6 +573,8 @@ func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) *config.U
 	}
 	return u
 }
+
+// ---- Misc helpers ----------------------------------------------------------
 
 func (s *Server) baseURL(r *http.Request) string {
 	if s.cfg.BaseURL != "" {
