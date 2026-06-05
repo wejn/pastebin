@@ -4,16 +4,16 @@ Self-hosted pastebin. Text and files. Multi-user. Go + SQLite, single binary.
 
 ## Overview
 
-pbin stores everything on disk — text pastes become `.txt` files, binary input becomes `.bin` files, other uploads keep their original extension. Files are bucketed by owner then by the first two characters of the paste ID (`uploads/alice/ab/abXXXXXX.ext`), keeping any single directory manageable at scale. The SQLite database holds only metadata.
+pbin stores everything on disk — text pastes become `.txt` files, binary input becomes `.bin` files, other uploads keep their original extension. Files are bucketed by owner then by the first two characters of the paste ID (`uploads/{username}/ab/abXXXXXX.ext`), keeping any single directory manageable at scale. The SQLite database holds only metadata.
 
 Pastes are private by default. Visibility is per-paste and can be toggled by the owner or an admin. Pastes can also be shared with specific users (read access without making them public).
 
-Content is rendered inline when possible. Text and code files display in `<pre>`. Binary files are shown as an xxd-style hex dump (capped at 64 KB) alongside a download button. Everything else gets a download button.
+Content is rendered inline when possible. Text and code files display in `<pre>`. Binary files show as an xxd-style hex dump (capped at 64 KB) with a download button. Expired pastes are visually dimmed in the admin list and purged automatically by a background reaper (hourly).
 
 ## Architecture
 
 ```
-cmd/pbin/          entry point, wires dependencies, seeds config tokens
+cmd/pbin/          entry point, wires dependencies, seeds config tokens, starts reaper
 internal/
   config/          YAML config loader, User struct
   auth/            HMAC-signed session cookies, bearer token extraction
@@ -28,7 +28,7 @@ internal/
 - Browser sessions: HMAC-signed cookie, 7-day TTL
 - API access: bearer tokens stored in the `tokens` table (`kind = api`)
 - Inbox uploads: bearer tokens with `kind = inbox` (write-only, no read access)
-- All token auth goes through the DB; config-file tokens are seeded at startup via `INSERT OR IGNORE`
+- All token auth goes through the DB; config-file tokens are seeded at startup via `INSERT OR IGNORE` and can be managed (revoked, extended) from the UI
 
 ## Setup
 
@@ -37,7 +37,7 @@ internal/
 ```sh
 cp config.yaml.example config.yaml
 # edit config.yaml — set secret_key, add users, set password hashes
-./pbin hash-password "yourpassword"   # or: go run ./cmd/pbin hash-password "..."
+go run ./cmd/pbin hash-password "yourpassword"
 
 docker compose up -d
 ```
@@ -73,7 +73,7 @@ users:
     admin: false
 ```
 
-Config-file `token` and `inbox_token` fields are convenience seeds. Tokens are managed at runtime via `/admin/tokens` and stored in the DB. Removing a token from the config does not revoke it — use the UI or revoke via the API.
+Config-file `token` and `inbox_token` are convenience seeds — inserted into the `tokens` table at startup (`INSERT OR IGNORE`) with label `"config"`. Removing them from the config does not revoke them; use `/admin/tokens` for that.
 
 | Field | Default | Notes |
 |---|---|---|
@@ -81,12 +81,12 @@ Config-file `token` and `inbox_token` fields are convenience seeds. Tokens are m
 | `database_path` | `/data/pbin.db` | |
 | `uploads_dir` | `/data/uploads` | created on startup |
 | `max_file_size` | 26214400 | 25 MB |
-| `base_url` | derived from request | set for correct URLs behind a proxy |
+| `base_url` | derived from request | set when behind a reverse proxy |
 | `secret_key` | — | required |
 
 ## API
 
-All write endpoints require `Authorization: Bearer <token>` with an `api`-kind token.
+All write endpoints require `Authorization: Bearer <token>` with an `api`-kind token, or a valid session cookie (browser-based uploads).
 
 ### POST /api/paste
 
@@ -98,12 +98,9 @@ Create a paste. Accepts `multipart/form-data`.
 | `file` | file | File upload (takes priority over `body`) |
 | `title` | string | Optional |
 | `public` | bool | Default: `false` |
-| `ttl_days` | int | Optional expiry |
+| `ttl_days` | int | Optional expiry in days |
 
-Response:
-```json
-{"id": "abc12345", "url": "https://example.com/p/abc12345"}
-```
+Response: `{"id": "abc12345", "url": "https://example.com/p/abc12345"}`
 
 ### DELETE /api/paste/:id
 
@@ -121,9 +118,13 @@ Grant read access to a user. Body: `username=bob`.
 
 Revoke read access.
 
+### GET /inbox/:token
+
+Renders a public upload form for the inbox token's owner. No auth required — anyone with the URL can use it.
+
 ### POST /inbox/:token
 
-Same fields as `POST /api/paste` except `public` (always private). Authenticated by `inbox`-kind token only. No `Authorization` header needed — the token is in the URL.
+Same fields as `POST /api/paste` except `public` (always private). Token is in the URL, no `Authorization` header needed.
 
 ---
 
@@ -132,8 +133,9 @@ Same fields as `POST /api/paste` except `public` (always private). Authenticated
 ```sh
 # Install
 cp pbin /usr/local/bin/pbin
+chmod +x /usr/local/bin/pbin
 mkdir -p ~/.config/pbin
-cat > ~/.config/pbin/rc <<EOF
+cat > ~/.config/pbin/rc <<'EOF'
 PBIN_URL=https://paste.example.com
 PBIN_TOKEN=your-api-token
 EOF
@@ -154,10 +156,23 @@ pbin -d abc12345                       # delete
 | URL | Notes |
 |---|---|
 | `/p/:id` | Rendered view. Private pastes require session or API token. |
-| `/p/:id/raw` | Raw file inline (`Content-Disposition: inline`). |
+| `/p/:id/raw` | Inline or download depending on type. See security section. |
 | `/p/:id/download` | Forced download (`Content-Disposition: attachment`). |
 
-Logged-in owners see visibility badges and can toggle public/private directly from the paste view.
+Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index.
+
+---
+
+## Security
+
+All `/p/:id/raw` responses include:
+
+- `Content-Security-Policy: sandbox; default-src 'none'; img-src data:` — document is isolated from the main origin; scripts cannot execute; no outbound network requests (prevents IP leakage via remote images); inline data-URI images are allowed
+- `X-Content-Type-Options: nosniff` — browser cannot promote content type via sniffing
+
+Disposition on `/raw`:
+- Text, images, PDF, JSON, XML, JS → `inline` (rendered by browser, inert under CSP)
+- Everything else → `attachment` (forced download)
 
 ---
 
@@ -165,17 +180,35 @@ Logged-in owners see visibility badges and can toggle public/private directly fr
 
 `/admin` — requires session login.
 
-- Paste list with visibility toggle, share management, delete
-- Shared pastes from other users appear in the list (read-only controls)
-- Upload form with drag & drop and clipboard paste (`^V`)
-- Inbox URLs shown for any `inbox`-kind tokens
+- Paste list with visibility toggle, share management, delete, expiry extension
+- Expired pastes are visually dimmed with a red `expired` badge
+- Each manageable row has a days input (default 7) and `+` button to extend expiry; extension adds to the existing expiry if it's still in the future, otherwise from now
+- Shared pastes from other users appear in the list (controls hidden for non-owners)
+- Collapsible upload form with drag & drop and clipboard paste (`^V`)
+- Inbox URLs shown blurred (reveal on hover)
 
 `/admin/tokens` — create and revoke tokens.
 
 - `api` tokens: full read/write API access
-- `inbox` tokens: write-only, for sharing with external senders via `/inbox/:token`
+- `inbox` tokens: write-only, for `/inbox/:token`
 - Optional label and expiry date per token
 - Click a token value to copy to clipboard
+- Admins see all users' tokens
+
+`/admin/paste/:id/share` — manage per-paste read access grants.
+
+`/admin/paste/:id/extend` (`POST`) — extend expiry. Body: `days=N`.
+
+---
+
+## Background reaper
+
+A goroutine ticks every hour and calls `store.PurgeExpired()`, which:
+1. Collects file paths for all expired pastes
+2. Deletes the DB rows
+3. Removes files from disk
+
+Logged at info level when anything is purged.
 
 ---
 
@@ -203,7 +236,7 @@ server {
 ```sql
 pastes       -- id, owner, title, body (legacy), filename, content_type,
              --   file_path, file_size, public, expires_at, created_at
-paste_shares -- paste_id → pastes(id), username
+paste_shares -- paste_id → pastes(id) ON DELETE CASCADE, username
 tokens       -- id, owner, token, kind (api|inbox), label, expires_at, created_at
 ```
 
