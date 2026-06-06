@@ -138,13 +138,56 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	s.loggingMiddleware(s.mux).ServeHTTP(w, r)
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	if err := s.tmpls.ExecuteTemplate(w, name, data); err != nil {
 		log.Printf("template %s error: %v", name, err)
 	}
+}
+
+// responseWriter wraps http.ResponseWriter to capture the status code written
+// by the handler. WriteHeader must be called explicitly; if the handler writes
+// body bytes without calling WriteHeader first, Go's net/http calls it
+// implicitly with 200 — we mirror that behaviour.
+type responseWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (rw *responseWriter) WriteHeader(code int) {
+	rw.status = code
+	rw.ResponseWriter.WriteHeader(code)
+}
+
+func (rw *responseWriter) Write(b []byte) (int, error) {
+	if rw.status == 0 {
+		rw.status = http.StatusOK
+	}
+	return rw.ResponseWriter.Write(b)
+}
+
+// loggingMiddleware logs each request in the format:
+//
+//	2006/01/02 15:04:05 METHOD /path status duration remote_ip
+func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rw := &responseWriter{ResponseWriter: w}
+		next.ServeHTTP(rw, r)
+		status := rw.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		log.Printf("%s %s %d %s %s",
+			r.Method,
+			r.URL.RequestURI(),
+			status,
+			time.Since(start).Round(time.Millisecond),
+			r.RemoteAddr,
+		)
+	})
 }
 
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
