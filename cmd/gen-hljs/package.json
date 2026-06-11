@@ -1,0 +1,15 @@
+{
+  "name": "gen-hljs",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild bundle-entry.js --bundle --minify --format=iife --outfile=../../internal/server/static/highlight.min.js"
+  },
+  "dependencies": {
+    "highlight.js": "^11.11.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.0"
+  }
+}

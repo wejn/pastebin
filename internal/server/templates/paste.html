@@ -50,12 +50,30 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
 .qr-close:hover{color:var(--text)}
 button.qr-btn{background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);font-size:12px;padding:5px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
 button.qr-btn:hover{color:var(--text);border-color:#888}
+/* image metadata */
+.img-meta{border-collapse:collapse;font-family:var(--mono);font-size:13px;background:var(--surface);border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.img-meta td{padding:8px 16px;border-bottom:1px solid var(--border)}
+.img-meta tr:last-child td{border-bottom:none}
+.img-meta td:first-child{color:var(--muted);width:120px}
+/* syntax highlight toolbar */
+.hl-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.hl-toolbar select{background:var(--surface);color:var(--muted);border:1px solid var(--border);border-radius:4px;font-family:var(--mono);font-size:11px;padding:3px 6px;cursor:pointer}
+.hl-toolbar select:hover{border-color:#888;color:var(--text)}
+/* override hljs background to match app surface */
+#hl-pre{padding:0}
+#hl-pre .hljs{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;font-family:var(--mono);font-size:13px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-word;display:block}
+#hl-pre code:not(.hljs){display:block;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;font-family:var(--mono);font-size:13px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-word;color:var(--text)}
 </style>
+{{if .HlLang}}<link id="hljs-theme" rel="stylesheet" href="/static/hljs-dark.min.css"><script src="/static/highlight.min.js"></script>{{end}}
 <script>
 (function(){
   var c = document.cookie.match(/pbin_theme=([^;]+)/);
   var theme = c ? c[1] : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-  if (theme === 'light') document.documentElement.classList.add('light');
+  if (theme === 'light') {
+    document.documentElement.classList.add('light');
+    var t = document.getElementById('hljs-theme');
+    if (t) t.href = '/static/hljs-light.min.css';
+  }
   document.addEventListener('DOMContentLoaded', function(){
     var btn = document.getElementById('theme-toggle-btn');
     if (!btn) return;
@@ -114,10 +132,67 @@ button.qr-btn:hover{color:var(--text);border-color:#888}
   </div>
   {{end}}
 
+  {{if .ImageMeta}}
+  <table class="img-meta">
+    <tr><td>dimensions</td><td>{{.ImageMeta.Width}} × {{.ImageMeta.Height}}</td></tr>
+    <tr><td>format</td><td>{{.ImageMeta.Format}}</td></tr>
+    <tr><td>color</td><td>{{.ImageMeta.Color}}</td></tr>
+  </table>
+  {{end}}
   {{if .FileContent.Valid}}
-  {{if .IsHexDump}}<div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">hex dump</div>{{end}}
-  {{if .IsZipListing}}<div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">zip listing</div>{{end}}
+  {{if .IsHexDump}}
+  <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">hex dump</div>
   <pre>{{.FileContent.String}}</pre>
+  {{else if .IsZipListing}}
+  <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">zip listing</div>
+  <pre>{{.FileContent.String}}</pre>
+  {{else if .HlLang}}
+  <div class="hl-toolbar">
+    <select id="hl-lang-select" onchange="applyHL(this.value)">
+      <option value="auto">auto</option>
+      <option value="">plain text</option>
+      <option value="bash">bash</option>
+      <option value="c">c</option>
+      <option value="cpp">c++</option>
+      <option value="csharp">c#</option>
+      <option value="css">css</option>
+      <option value="diff">diff</option>
+      <option value="elixir">elixir</option>
+      <option value="erlang">erlang</option>
+      <option value="go">go</option>
+      <option value="graphql">graphql</option>
+      <option value="ini">ini / toml</option>
+      <option value="java">java</option>
+      <option value="javascript">javascript</option>
+      <option value="json">json</option>
+      <option value="kotlin">kotlin</option>
+      <option value="less">less</option>
+      <option value="lua">lua</option>
+      <option value="makefile">makefile</option>
+      <option value="markdown">markdown</option>
+      <option value="objectivec">objective-c</option>
+      <option value="perl">perl</option>
+      <option value="php">php</option>
+      <option value="python">python</option>
+      <option value="r">r</option>
+      <option value="ruby">ruby</option>
+      <option value="rust">rust</option>
+      <option value="scala">scala</option>
+      <option value="scss">scss</option>
+      <option value="shell">shell</option>
+      <option value="sql">sql</option>
+      <option value="swift">swift</option>
+      <option value="typescript">typescript</option>
+      <option value="vbnet">vb.net</option>
+      <option value="xml">xml / html</option>
+      <option value="yaml">yaml</option>
+      <option value="zig">zig</option>
+    </select>
+  </div>
+  <pre id="hl-pre"><code id="hl-code">{{.FileContent.String}}</code></pre>
+  {{else}}
+  <pre>{{.FileContent.String}}</pre>
+  {{end}}
   {{end}}
 
 </main>
@@ -129,7 +204,38 @@ function toggleTheme() {
   document.cookie = 'pbin_theme=' + val + ';path=/;max-age=31536000;samesite=lax';
   var btn = document.getElementById('theme-toggle-btn');
   if (btn) { btn.innerHTML = isLight ? '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>' : '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>'; btn.title = isLight ? 'switch to dark mode' : 'switch to light mode'; }
+  var t = document.getElementById('hljs-theme');
+  if (t) t.href = isLight ? '/static/hljs-light.min.css' : '/static/hljs-dark.min.css';
 }
+{{if .HlLang}}
+var _rawCode = document.getElementById('hl-code').textContent;
+var _defaultLang = {{.HlLang | js}};
+function applyHL(lang) {
+  var el = document.getElementById('hl-code');
+  if (!lang) {
+    el.removeAttribute('class');
+    el.textContent = _rawCode;
+    return;
+  }
+  var result;
+  if (lang === 'auto') {
+    result = hljs.highlightAuto(_rawCode);
+  } else {
+    try { result = hljs.highlight(_rawCode, {language: lang}); }
+    catch(e) { result = hljs.highlightAuto(_rawCode); }
+  }
+  el.className = 'hljs';
+  el.innerHTML = result.value;
+}
+document.addEventListener('DOMContentLoaded', function() {
+  var sel = document.getElementById('hl-lang-select');
+  var lang = _defaultLang || 'auto';
+  // select the matching option, fallback to auto
+  var found = Array.from(sel.options).some(function(o) { return o.value === lang && (sel.value = o.value, true); });
+  if (!found) sel.value = 'auto';
+  applyHL(sel.value);
+});
+{{end}}
 async function togglePublic(id, pub) {
   const fd = new FormData();
   fd.append("public", pub);
