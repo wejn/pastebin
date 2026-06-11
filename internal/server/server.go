@@ -7,6 +7,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html/template"
+	"image"
+	"image/color"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log"
 	"mime"
@@ -21,6 +26,9 @@ import (
 	"github.com/yourname/pbin/internal/auth"
 	"github.com/yourname/pbin/internal/config"
 	"github.com/yourname/pbin/internal/store"
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
 )
 
 type Server struct {
@@ -576,21 +584,48 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
+	type pasteView struct {
+		*store.Paste
+		IsOwner    bool
+		SharedWith []string
+		ImageMeta  *imageMetadata
+		HlLang     string
+	}
+	view := pasteView{Paste: paste}
+
 	if paste.FilePath.Valid {
-		looksLikeText := isTextContent(paste.ContentType)
-		if !looksLikeText && paste.Filename.Valid {
-			looksLikeText = isTextExtension(paste.Filename.String)
+		ct := ""
+		if paste.ContentType.Valid {
+			ct = paste.ContentType.String
 		}
-		if looksLikeText {
-			if data, err := os.ReadFile(paste.FilePath.String); err == nil {
-				paste.FileContent = sql.NullString{String: string(data), Valid: true}
+		if isImageContent(ct) {
+			if meta, err := probeImage(paste.FilePath.String); err == nil {
+				view.ImageMeta = meta
+			} else {
+				paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
+				paste.IsHexDump = true
 			}
 		} else if isZipFile(paste.ContentType, paste.Filename) {
 			paste.FileContent = sql.NullString{String: zipListing(paste.FilePath.String), Valid: true}
 			paste.IsZipListing = true
 		} else {
-			paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
-			paste.IsHexDump = true
+			looksLikeText := isTextContent(paste.ContentType)
+			if !looksLikeText && paste.Filename.Valid {
+				looksLikeText = isTextExtension(paste.Filename.String)
+			}
+			if looksLikeText {
+				if data, err := os.ReadFile(paste.FilePath.String); err == nil {
+					paste.FileContent = sql.NullString{String: string(data), Valid: true}
+					fn := ""
+					if paste.Filename.Valid {
+						fn = paste.Filename.String
+					}
+					view.HlLang = detectHlLang(fn, ct)
+				}
+			} else {
+				paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
+				paste.IsHexDump = true
+			}
 		}
 	} else if paste.Body.Valid && paste.Body.String != "" {
 		// Legacy: old paste stored in body column rather than on disk.
@@ -602,14 +637,6 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			paste.IsBinaryBody = true
 		}
 	}
-
-	// Build view context — visibility/sharing info only shown to owner or admin.
-	type pasteView struct {
-		*store.Paste
-		IsOwner    bool
-		SharedWith []string
-	}
-	view := pasteView{Paste: paste}
 	if user := s.resolveUser(r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {
 		view.IsOwner = true
 		view.SharedWith, _ = s.store.ListShares(id)
@@ -1592,6 +1619,194 @@ func isTextExtension(filename string) bool {
 		"procfile": true,
 	}
 	return noExtText[base]
+}
+
+// imageMetadata holds decoded header information for bitmap images.
+type imageMetadata struct {
+	Width  int
+	Height int
+	Format string
+	Color  string
+}
+
+// probeImage reads just enough of a file to populate image metadata.
+func probeImage(path string) (*imageMetadata, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	cfg, format, err := image.DecodeConfig(f)
+	if err != nil {
+		return nil, err
+	}
+	return &imageMetadata{
+		Width:  cfg.Width,
+		Height: cfg.Height,
+		Format: strings.ToUpper(format),
+		Color:  colorModelName(cfg.ColorModel),
+	}, nil
+}
+
+func colorModelName(m color.Model) string {
+	if m == nil {
+		return "Unknown"
+	}
+	pix := m.Convert(color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	switch pix.(type) {
+	case color.RGBA, color.NRGBA, color.RGBA64, color.NRGBA64:
+		return "RGBA"
+	case color.Gray, color.Gray16:
+		return "Grayscale"
+	case color.YCbCr:
+		return "YCbCr"
+	case color.CMYK:
+		return "CMYK"
+	case color.Alpha, color.Alpha16:
+		return "Alpha"
+	}
+	// Paletted or unknown — probe channels of the converted pixel
+	r, g, b, a := pix.RGBA()
+	if a < 0xffff {
+		return "RGBA"
+	}
+	if r == g && g == b {
+		_ = b
+		return "Grayscale"
+	}
+	return "RGB"
+}
+
+// detectHlLang returns a highlight.js language ID for a given filename and
+// content-type, or "" when no syntax highlighting should be applied.
+func detectHlLang(filename, contentType string) string {
+	// Content-type based detection first
+	ct := strings.ToLower(strings.SplitN(contentType, ";", 2)[0])
+	switch ct {
+	case "application/json":
+		return "json"
+	case "application/javascript", "text/javascript":
+		return "javascript"
+	case "application/xml", "text/xml", "text/html":
+		return "xml"
+	case "text/css":
+		return "css"
+	case "text/x-sh", "application/x-sh", "application/x-shellscript":
+		return "bash"
+	case "application/x-yaml", "application/yaml", "text/yaml", "text/x-yaml":
+		return "yaml"
+	case "application/toml":
+		return "ini"
+	case "text/x-diff":
+		return "diff"
+	}
+	if strings.HasPrefix(ct, "text/x-") {
+		sub := strings.TrimPrefix(ct, "text/x-")
+		switch sub {
+		case "python", "python3":
+			return "python"
+		case "go":
+			return "go"
+		case "rust":
+			return "rust"
+		case "java":
+			return "java"
+		case "c":
+			return "c"
+		case "c++", "cpp":
+			return "cpp"
+		case "ruby":
+			return "ruby"
+		case "perl":
+			return "perl"
+		case "lua":
+			return "lua"
+		case "sql":
+			return "sql"
+		case "markdown":
+			return "markdown"
+		}
+	}
+
+	// Extension-based fallback
+	ext := strings.ToLower(filepath.Ext(filename))
+	base := strings.ToLower(filepath.Base(filename))
+	extMap := map[string]string{
+		".go":       "go",
+		".py":       "python",
+		".rb":       "ruby",
+		".js":       "javascript",
+		".mjs":      "javascript",
+		".cjs":      "javascript",
+		".ts":       "typescript",
+		".tsx":      "typescript",
+		".jsx":      "javascript",
+		".rs":       "rust",
+		".c":        "c",
+		".h":        "c",
+		".cpp":      "cpp",
+		".cc":       "cpp",
+		".cxx":      "cpp",
+		".hpp":      "cpp",
+		".cs":       "csharp",
+		".java":     "java",
+		".kt":       "kotlin",
+		".swift":    "swift",
+		".scala":    "scala",
+		".lua":      "lua",
+		".pl":       "perl",
+		".pm":       "perl",
+		".r":        "r",
+		".m":        "objectivec",
+		".php":      "php",
+		".vb":       "vbnet",
+		".json":     "json",
+		".yaml":     "yaml",
+		".yml":      "yaml",
+		".toml":     "ini",
+		".ini":      "ini",
+		".cfg":      "ini",
+		".conf":     "ini",
+		".xml":      "xml",
+		".html":     "xml",
+		".htm":      "xml",
+		".svg":      "xml",
+		".css":      "css",
+		".scss":     "scss",
+		".less":     "less",
+		".sh":       "bash",
+		".bash":     "bash",
+		".zsh":      "bash",
+		".fish":     "shell",
+		".env":      "bash",
+		".sql":      "sql",
+		".md":       "markdown",
+		".markdown": "markdown",
+		".diff":     "diff",
+		".patch":    "diff",
+		".graphql":  "graphql",
+		".mod":      "go",
+	}
+	if lang, ok := extMap[ext]; ok {
+		return lang
+	}
+	switch base {
+	case "makefile", "gnumakefile":
+		return "makefile"
+	case "dockerfile":
+		return "bash" // no dockerfile in hljs common build
+	}
+	return ""
+}
+
+// isImageContent returns true for image/* content types that have metadata
+// worth displaying (bitmaps — not svg which is text).
+func isImageContent(contentType string) bool {
+	ct := strings.ToLower(strings.SplitN(contentType, ";", 2)[0])
+	if !strings.HasPrefix(ct, "image/") {
+		return false
+	}
+	return ct != "image/svg+xml"
 }
 
 func storeStatus(err error) int {
