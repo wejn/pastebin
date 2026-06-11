@@ -30,6 +30,8 @@ type Paste struct {
 	IsHexDump bool
 	// IsBinaryBody is true when the body was binary and is being hex-dumped.
 	IsBinaryBody bool
+	// IsZipListing is true when FileContent contains a zip directory listing.
+	IsZipListing bool
 	// Attribution
 	SourceTokenID  sql.NullInt64
 	SourceTokenKind sql.NullString
