@@ -133,6 +133,18 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	s.mux.HandleFunc("POST /admin/users/{username}/toggle-admin", s.adminUserToggleAdmin)
 	s.mux.HandleFunc("POST /admin/users/{username}/disable", s.adminUserDisable)
 	s.mux.HandleFunc("GET /static/{file}", s.serveStatic)
+	s.mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		data, _ := staticFS.ReadFile("static/favicon.svg")
+		w.Header().Set("Content-Type", "image/svg+xml")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Write(data)
+	})
+	s.mux.HandleFunc("GET /apple-touch-icon.png", func(w http.ResponseWriter, r *http.Request) {
+		data, _ := staticFS.ReadFile("static/apple-touch-icon.png")
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Write(data)
+	})
 
 	return s, nil
 }
