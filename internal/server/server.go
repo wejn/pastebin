@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
@@ -584,6 +585,9 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			if data, err := os.ReadFile(paste.FilePath.String); err == nil {
 				paste.FileContent = sql.NullString{String: string(data), Valid: true}
 			}
+		} else if isZipFile(paste.ContentType, paste.Filename) {
+			paste.FileContent = sql.NullString{String: zipListing(paste.FilePath.String), Valid: true}
+			paste.IsZipListing = true
 		} else {
 			paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
 			paste.IsHexDump = true
@@ -1458,6 +1462,55 @@ func hexDumpBytes(data []byte) string {
 		}
 		sb.WriteString("|\n")
 	}
+	return sb.String()
+}
+
+// isZipFile returns true when the paste's content-type or filename indicates a ZIP archive.
+func isZipFile(ct sql.NullString, filename sql.NullString) bool {
+	if ct.Valid {
+		t := strings.ToLower(ct.String)
+		if i := strings.Index(t, ";"); i >= 0 {
+			t = strings.TrimSpace(t[:i])
+		}
+		if t == "application/zip" || t == "application/x-zip-compressed" ||
+			t == "application/x-zip" || t == "multipart/x-zip" {
+			return true
+		}
+	}
+	if filename.Valid {
+		return strings.ToLower(filepath.Ext(filename.String)) == ".zip"
+	}
+	return false
+}
+
+// zipListing returns an "unzip -l"-style directory listing for the ZIP file at path.
+func zipListing(path string) string {
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		return "(could not read zip: " + err.Error() + ")"
+	}
+	defer r.Close()
+
+	var sb strings.Builder
+	sb.WriteString("  Length      Date    Time    Name\n")
+	sb.WriteString("---------  ---------- -----   ----\n")
+	var totalSize uint64
+	for _, f := range r.File {
+		t := f.Modified
+		fmt.Fprintf(&sb, "%9d  %04d-%02d-%02d %02d:%02d   %s\n",
+			f.UncompressedSize64,
+			t.Year(), t.Month(), t.Day(),
+			t.Hour(), t.Minute(),
+			f.Name)
+		totalSize += f.UncompressedSize64
+	}
+	sb.WriteString("---------                     -------\n")
+	count := len(r.File)
+	noun := "files"
+	if count == 1 {
+		noun = "file"
+	}
+	fmt.Fprintf(&sb, "%9d                     %d %s\n", totalSize, count, noun)
 	return sb.String()
 }
 
