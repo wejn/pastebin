@@ -601,10 +601,9 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		if isImageContent(ct) {
 			if meta, err := probeImage(paste.FilePath.String); err == nil {
 				view.ImageMeta = meta
-			} else {
-				paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
-				paste.IsHexDump = true
 			}
+			paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
+			paste.IsHexDump = true
 		} else if isZipFile(paste.ContentType, paste.Filename) {
 			paste.FileContent = sql.NullString{String: zipListing(paste.FilePath.String), Valid: true}
 			paste.IsZipListing = true
@@ -1784,6 +1783,11 @@ func detectHlLang(filename, contentType string) string {
 		".markdown": "markdown",
 		".diff":     "diff",
 		".patch":    "diff",
+		".ex":       "elixir",
+		".exs":      "elixir",
+		".erl":      "erlang",
+		".hrl":      "erlang",
+		".zig":      "zig",
 		".graphql":  "graphql",
 		".mod":      "go",
 	}

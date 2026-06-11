@@ -138,7 +138,8 @@ button.qr-btn:hover{color:var(--text);border-color:#888}
     <tr><td>format</td><td>{{.ImageMeta.Format}}</td></tr>
     <tr><td>color</td><td>{{.ImageMeta.Color}}</td></tr>
   </table>
-  {{else if .FileContent.Valid}}
+  {{end}}
+  {{if .FileContent.Valid}}
   {{if .IsHexDump}}
   <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">hex dump</div>
   <pre>{{.FileContent.String}}</pre>
@@ -156,6 +157,8 @@ button.qr-btn:hover{color:var(--text);border-color:#888}
       <option value="csharp">c#</option>
       <option value="css">css</option>
       <option value="diff">diff</option>
+      <option value="elixir">elixir</option>
+      <option value="erlang">erlang</option>
       <option value="go">go</option>
       <option value="graphql">graphql</option>
       <option value="ini">ini / toml</option>
@@ -183,6 +186,7 @@ button.qr-btn:hover{color:var(--text);border-color:#888}
       <option value="vbnet">vb.net</option>
       <option value="xml">xml / html</option>
       <option value="yaml">yaml</option>
+      <option value="zig">zig</option>
     </select>
   </div>
   <pre id="hl-pre"><code id="hl-code">{{.FileContent.String}}</code></pre>
