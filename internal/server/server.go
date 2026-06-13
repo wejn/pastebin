@@ -38,10 +38,11 @@ type Server struct {
 	users  *store.UserStore
 	mux    *http.ServeMux
 	tmpls  *template.Template
+	logger *log.Logger
 }
 
 func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.UserStore) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, tokens: ts, users: us, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, store: st, tokens: ts, users: us, mux: http.NewServeMux(), logger: log.Default()}
 
 	tmpls, err := template.New("").Funcs(template.FuncMap{
 		"fmtTime": func(s string) string {
@@ -158,13 +159,17 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	return s, nil
 }
 
+// SetLogger replaces the server's logger. Pass a logger writing to io.Discard
+// to suppress all access/error output (useful in tests).
+func (s *Server) SetLogger(l *log.Logger) { s.logger = l }
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.loggingMiddleware(s.mux).ServeHTTP(w, r)
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	if err := s.tmpls.ExecuteTemplate(w, name, data); err != nil {
-		log.Printf("template %s error: %v", name, err)
+		s.logger.Printf("template %s error: %v", name, err)
 	}
 }
 
@@ -201,7 +206,7 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 		if status == 0 {
 			status = http.StatusOK
 		}
-		log.Printf("%s %s %d %s %s",
+		s.logger.Printf("%s %s %d %s %s",
 			r.Method,
 			r.URL.RequestURI(),
 			status,
@@ -911,7 +916,7 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	offset := (page - 1) * limit
 	pastes, err := s.store.List(store.ListParams{Owner: owner, SharedWith: sharedWith, Limit: limit + 1, Offset: offset})
 	if err != nil {
-		log.Printf("adminIndex List error: %v", err)
+		s.logger.Printf("adminIndex List error: %v", err)
 		http.Error(w, "db error: "+err.Error(), http.StatusInternalServerError)
 		return
 	}

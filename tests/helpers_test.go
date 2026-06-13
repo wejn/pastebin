@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
@@ -105,6 +106,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+	srv.SetLogger(log.New(io.Discard, "", 0))
 
 	hs := httptest.NewServer(srv)
 	t.Cleanup(hs.Close)
