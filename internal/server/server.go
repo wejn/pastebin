@@ -707,8 +707,14 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		// Normalize text-like application/* types to text/plain so browsers
 		// render inline rather than downloading. Only affects the response
 		// headers — stored content-type is unchanged.
+		// Natively-renderable types (PDF) are excluded — they must keep their
+		// real content-type so the browser plugin can display them.
 		serveCT := ct
-		if !looksLikeBinary && !strings.HasPrefix(strings.ToLower(ct), "text/") && !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		ctBase := strings.ToLower(ct)
+		if i := strings.Index(ctBase, ";"); i >= 0 {
+			ctBase = strings.TrimSpace(ctBase[:i])
+		}
+		if !looksLikeBinary && !strings.HasPrefix(ctBase, "text/") && !strings.HasPrefix(ctBase, "image/") && ctBase != "application/pdf" {
 			serveCT = "text/plain; charset=utf-8"
 		}
 
