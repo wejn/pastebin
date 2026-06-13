@@ -87,8 +87,8 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 			}
 			return pages
 		},
-		"not":  func(b bool) bool { return !b },
-		"or":   func(a, b bool) bool { return a || b },
+		"not":       func(b bool) bool { return !b },
+		"or":        func(a, b bool) bool { return a || b },
 		"isExpired": func(t store.Token) bool { return t.IsExpired() },
 		"isPastExpiry": func(s sql.NullString) bool {
 			if !s.Valid || s.String == "" {
@@ -700,11 +700,23 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 
 		looksLikeBinary := isBinaryType(ct)
-		if looksLikeBinary && paste.Filename.Valid {
-			looksLikeBinary = !isTextExtension(paste.Filename.String)
+		// A text extension (e.g. .rb, .go) can promote an otherwise-unknown type
+		// to inline. Track whether that override happened so we can normalise the
+		// content-type to text/plain for those cases.
+		extensionOverride := false
+		if looksLikeBinary && paste.Filename.Valid && isTextExtension(paste.Filename.String) {
+			looksLikeBinary = false
+			extensionOverride = true
 		}
 
-		w.Header().Set("Content-Type", ct)
+		// Known browser-renderable types keep their real content-type (PDF, JSON,
+		// audio/*, video/*, …). Only unknown types promoted to inline by a text
+		// extension get normalised to text/plain.
+		serveCT := ct
+		if extensionOverride {
+			serveCT = "text/plain; charset=utf-8"
+		}
+		w.Header().Set("Content-Type", serveCT)
 		if looksLikeBinary {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
 		} else {
@@ -1564,14 +1576,14 @@ func isTextContent(ct sql.NullString) bool {
 			return true
 		}
 		textTypes := map[string]bool{
-			"application/json":           true,
-			"application/xml":            true,
-			"application/javascript":     true,
-			"application/x-sh":           true,
-			"application/x-shellscript":  true,
-			"application/toml":           true,
-			"application/x-yaml":         true,
-			"application/yaml":           true,
+			"application/json":          true,
+			"application/xml":           true,
+			"application/javascript":    true,
+			"application/x-sh":          true,
+			"application/x-shellscript": true,
+			"application/toml":          true,
+			"application/x-yaml":        true,
+			"application/yaml":          true,
 		}
 		if textTypes[t] {
 			return true
