@@ -704,15 +704,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 			looksLikeBinary = !isTextExtension(paste.Filename.String)
 		}
 
-		// Normalize text-like application/* types to text/plain so browsers
-		// render inline rather than downloading. Only affects the response
-		// headers — stored content-type is unchanged.
-		serveCT := ct
-		if !looksLikeBinary && !strings.HasPrefix(strings.ToLower(ct), "text/") && !strings.HasPrefix(strings.ToLower(ct), "image/") {
-			serveCT = "text/plain; charset=utf-8"
-		}
-
-		w.Header().Set("Content-Type", serveCT)
+		w.Header().Set("Content-Type", ct)
 		if looksLikeBinary {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
 		} else {
@@ -1541,7 +1533,8 @@ func zipListing(path string) string {
 }
 
 // isBinaryType returns true for content types that should force a download
-// rather than inline display on /raw. Text, images, PDF render inline under CSP sandbox.
+// rather than inline display on /raw. Anything a browser can render natively
+// under a CSP sandbox gets inline disposition with its real content-type.
 func isBinaryType(ct string) bool {
 	t := strings.ToLower(ct)
 	if i := strings.Index(t, ";"); i >= 0 {
@@ -1549,6 +1542,8 @@ func isBinaryType(ct string) bool {
 	}
 	if strings.HasPrefix(t, "text/") ||
 		strings.HasPrefix(t, "image/") ||
+		strings.HasPrefix(t, "audio/") ||
+		strings.HasPrefix(t, "video/") ||
 		t == "application/pdf" ||
 		t == "application/json" ||
 		t == "application/xml" ||
