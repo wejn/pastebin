@@ -979,27 +979,33 @@ func TestPasteView_URLLinkification(t *testing.T) {
 		}
 	})
 
-	t.Run("URL with trailing newline is linkified (trimmed)", func(t *testing.T) {
+	t.Run("URL with trailing newline linkifies just the URL", func(t *testing.T) {
 		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://example.com\n"})
 		body := viewBody(pr.ID)
 		if !strings.Contains(body, `href="https://example.com"`) {
-			t.Errorf("expected linkified trimmed URL in body, got: %s", truncate(body, 500))
+			t.Errorf("expected linkified URL in body, got: %s", truncate(body, 500))
 		}
 	})
 
-	t.Run("URL followed by text is NOT linkified", func(t *testing.T) {
+	t.Run("URL followed by space and text linkifies only the URL", func(t *testing.T) {
 		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://example.com see this site"})
 		body := viewBody(pr.ID)
-		if strings.Contains(body, `href="https://example.com`) {
-			t.Errorf("expected no link for URL+text paste, got: %s", truncate(body, 500))
+		if !strings.Contains(body, `href="https://example.com"`) {
+			t.Errorf("expected linkified URL in body, got: %s", truncate(body, 500))
+		}
+		if !strings.Contains(body, ` see this site`) {
+			t.Errorf("expected suffix text in body, got: %s", truncate(body, 500))
 		}
 	})
 
-	t.Run("URL followed by newline and text is NOT linkified", func(t *testing.T) {
+	t.Run("URL followed by newline and text linkifies only the URL", func(t *testing.T) {
 		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://example.com\nsome description"})
 		body := viewBody(pr.ID)
-		if strings.Contains(body, `href="https://example.com`) {
-			t.Errorf("expected no link for multiline paste starting with URL, got: %s", truncate(body, 500))
+		if !strings.Contains(body, `href="https://example.com"`) {
+			t.Errorf("expected linkified URL in body, got: %s", truncate(body, 500))
+		}
+		if !strings.Contains(body, "\nsome description") {
+			t.Errorf("expected suffix text in body, got: %s", truncate(body, 500))
 		}
 	})
 
