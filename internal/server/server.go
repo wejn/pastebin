@@ -596,6 +596,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		ImageMeta  *imageMetadata
 		HlLang     string
 		IsURL      bool
+		URLContent string
 	}
 	view := pasteView{Paste: paste}
 
@@ -643,9 +644,10 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing {
-		c := paste.FileContent.String
-		if strings.HasPrefix(c, "http://") || strings.HasPrefix(c, "https://") {
+		c := strings.TrimSpace(paste.FileContent.String)
+		if (strings.HasPrefix(c, "http://") || strings.HasPrefix(c, "https://")) && !strings.ContainsAny(c, " \t\n\r") {
 			view.IsURL = true
+			view.URLContent = c
 		}
 	}
 	if user := s.resolveUser(r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {
