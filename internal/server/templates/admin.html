@@ -390,10 +390,10 @@ body.card-select-mode .card-list{padding-bottom:180px}
       </div>
     </div>
     <div class="card-meta">
-      <span class="card-meta-item name">{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</span>
+      <a class="card-meta-item name" href="/p/{{.ID}}">{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</a>
       {{if ne .Owner $.User.Username}}<span class="card-meta-item">{{.Owner}}</span>{{end}}
       {{if .FileSize.Valid}}<span class="card-meta-item">{{fmtSize .FileSize.Int64}}</span>{{end}}
-      <span class="card-meta-item">{{fmtTime .CreatedAt}}</span>
+      <a class="card-meta-item" href="/p/{{.ID}}">{{fmtTime .CreatedAt}}</a>
       {{if .ExpiresAt.Valid}}<span class="card-meta-item">{{if $expired}}<span style="color:#f06060">expired</span>{{else}}exp {{.ExpiresAt.String | fmtTime}}{{end}}</span>{{end}}
     </div>
     {{if not $canManage}}
