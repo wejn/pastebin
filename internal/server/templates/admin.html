@@ -109,6 +109,8 @@ tr.row-expired td{opacity:.55}
 .card-meta{font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 10px;min-width:0}
 .card-meta-item{white-space:nowrap}
 .card-meta-item.name{color:var(--text);white-space:normal;overflow-wrap:break-word;word-break:break-all;min-width:0}
+a.card-meta-item{color:inherit;text-decoration:none}
+a.card-meta-item.name{color:var(--text)}
 .card-bottom{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .card-left{display:flex;align-items:center;gap:6px}
 
@@ -392,7 +394,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
     <div class="card-meta">
       <a class="card-meta-item name" href="/p/{{.ID}}">{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</a>
       {{if ne .Owner $.User.Username}}<span class="card-meta-item">{{.Owner}}</span>{{end}}
-      {{if .FileSize.Valid}}<span class="card-meta-item">{{fmtSize .FileSize.Int64}}</span>{{end}}
+      {{if .FileSize.Valid}}<a class="card-meta-item" href="/p/{{.ID}}">{{fmtSize .FileSize.Int64}}</a>{{end}}
       <a class="card-meta-item" href="/p/{{.ID}}">{{fmtTime .CreatedAt}}</a>
       {{if .ExpiresAt.Valid}}<span class="card-meta-item">{{if $expired}}<span style="color:#f06060">expired</span>{{else}}exp {{.ExpiresAt.String | fmtTime}}{{end}}</span>{{end}}
     </div>
