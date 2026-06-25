@@ -2,8 +2,30 @@
 """pbin — CLI client for a pbin server.
 
 Config file: ~/.config/pbin/rc  (or $PBIN_RC)
-  PBIN_URL=https://paste.example.com
-  PBIN_TOKEN=your-api-token
+
+  Single-instance (legacy) format:
+    PBIN_URL=https://paste.example.com
+    PBIN_TOKEN=your-api-token
+
+  Multi-instance format:
+    default = home
+
+    [home]
+    PBIN_URL=https://paste.home.com
+    PBIN_TOKEN=your-api-token
+
+    [work]
+    PBIN_URL=https://paste.work.com
+    PBIN_TOKEN=work-token
+    PBIN_INBOX_TOKEN=inbox-token
+
+Select an instance with -i / --instance (default: the one marked as default, or
+the only one defined).  The pseudo-instance "env" skips the config file and uses
+only environment variables.
+
+Environment variables (PBIN_URL, PBIN_TOKEN, PBIN_INBOX_TOKEN) always take
+precedence over the config file; when any of them is set the effective instance
+is reported as "env".
 
 Dependencies: Python 3.6+, stdlib only.
 """
@@ -31,24 +53,76 @@ _OPENER = _build_opener()
 # Config
 # ---------------------------------------------------------------------------
 
-def load_config():
-    rc_path = os.environ.get("PBIN_RC") or Path.home() / ".config" / "pbin" / "rc"
-    cfg = {}
-    try:
-        with open(rc_path) as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if "=" in line:
-                    k, _, v = line.partition("=")
-                    cfg[k.strip()] = v.strip()
-    except FileNotFoundError:
-        pass
+def load_config(instance=None):
+    """Load configuration, optionally selecting a named instance.
 
-    url         = os.environ.get("PBIN_URL")         or cfg.get("PBIN_URL")         or ""
-    token       = os.environ.get("PBIN_TOKEN")       or cfg.get("PBIN_TOKEN")       or ""
-    inbox_token = os.environ.get("PBIN_INBOX_TOKEN") or cfg.get("PBIN_INBOX_TOKEN") or ""
+    instance=None  → use the default instance from the config file
+    instance="env" → skip config file, use only environment variables
+    instance=name  → use the named [section] from the config file
+    """
+    rc_path = os.environ.get("PBIN_RC") or Path.home() / ".config" / "pbin" / "rc"
+
+    # Parse config file into named instances.
+    # Supports legacy flat format (all keys → implicit "default" instance)
+    # and INI-style [section] blocks.  A bare "default = name" line (before
+    # any section header) sets which instance is the default.
+    instances = {}    # {name: {KEY: VALUE}}
+    default_name = None
+    current_section = None
+
+    if instance != "env":
+        try:
+            with open(rc_path) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if line.startswith("[") and line.endswith("]"):
+                        current_section = line[1:-1].strip()
+                        instances.setdefault(current_section, {})
+                    elif "=" in line:
+                        k, _, v = line.partition("=")
+                        k, v = k.strip(), v.strip()
+                        if current_section is None:
+                            # Top-level key before any section header.
+                            if k.lower() == "default":
+                                default_name = v
+                            else:
+                                # Legacy flat format → implicit "default" instance.
+                                instances.setdefault("default", {})[k] = v
+                        else:
+                            instances[current_section][k] = v
+        except FileNotFoundError:
+            pass
+
+    # Determine which config section to read.
+    if instance is None:
+        # Pick the explicit default, or the sole instance, or fall back to "default".
+        if default_name:
+            target = default_name
+        elif len(instances) == 1:
+            target = next(iter(instances))
+        else:
+            target = "default"
+    elif instance == "env":
+        target = None  # config file skipped; env vars only
+    else:
+        if instance not in instances:
+            available = ", ".join(instances) if instances else "none"
+            die(f"unknown instance '{instance}' (available: {available})")
+        target = instance
+
+    cfg = instances.get(target, {}) if target else {}
+
+    # Environment variables always win over the config file.
+    env_url   = os.environ.get("PBIN_URL")
+    env_token = os.environ.get("PBIN_TOKEN")
+    env_inbox = os.environ.get("PBIN_INBOX_TOKEN")
+
+    url         = env_url   or cfg.get("PBIN_URL")         or ""
+    token       = env_token or cfg.get("PBIN_TOKEN")       or ""
+    inbox_token = env_inbox or cfg.get("PBIN_INBOX_TOKEN") or ""
+
     return url.rstrip("/"), token, inbox_token
 
 
@@ -60,7 +134,8 @@ def require_config(url, token, label="PBIN_TOKEN"):
         missing.append(label)
     if missing:
         die(f"missing config: {', '.join(missing)}\n"
-            f"Set in ~/.config/pbin/rc or as environment variables.")
+            f"Set in ~/.config/pbin/rc (or a named [instance] selected with -i) "
+            f"or as environment variables.")
 
 
 # ---------------------------------------------------------------------------
@@ -285,29 +360,71 @@ def cmd_share_remove(args, url, token):
 # ---------------------------------------------------------------------------
 
 USAGE = """\
-usage: pbin [OPTIONS] [FILE]          upload
-       pbin -d ID                     delete
-       pbin share ID [-a USER]        manage sharing
-               [-r USER]
+usage: pbin [-i INSTANCE] [OPTIONS] [FILE]   upload
+       pbin [-i INSTANCE] -d ID              delete
+       pbin [-i INSTANCE] share ID [-a USER] manage sharing
+                                  [-r USER]
 
 options:
-  FILE                file to upload (omit or - for stdin)
-  -t, --title TITLE   paste title
-  -p, --public        make paste public  (not available with inbox-only config)
-  -x, --ttl DAYS      expire after N days
-  --id-only           print only the paste ID
-  -d, --delete ID     delete paste by ID (not available with inbox-only config)
+  FILE                   file to upload (omit or - for stdin)
+  -i, --instance NAME    select a named instance from the config file
+                         (use "env" to force environment-variable-only mode)
+  -t, --title TITLE      paste title
+  -p, --public           make paste public  (not available with inbox-only config)
+  -x, --ttl DAYS         expire after N days
+  --id-only              print only the paste ID
+  -d, --delete ID        delete paste by ID (not available with inbox-only config)
 
 subcommand share:
   ID                  paste ID           (not available with inbox-only config)
   -a, --add USER      grant access
   -r, --remove USER   revoke access
 
-config (~/.config/pbin/rc or env vars PBIN_URL / PBIN_TOKEN / PBIN_INBOX_TOKEN):
-  PBIN_URL=https://paste.example.com
-  PBIN_TOKEN=your-api-token             # full access
-  PBIN_INBOX_TOKEN=your-inbox-token     # upload-only; used automatically if PBIN_TOKEN unset
+config file: ~/.config/pbin/rc  (override with $PBIN_RC)
+
+  Single-instance (legacy) format:
+    PBIN_URL=https://paste.example.com
+    PBIN_TOKEN=your-api-token             # full access
+    PBIN_INBOX_TOKEN=your-inbox-token     # upload-only; used if PBIN_TOKEN unset
+
+  Multi-instance format:
+    default = home          # which instance is the default
+
+    [home]
+    PBIN_URL=https://paste.home.com
+    PBIN_TOKEN=your-api-token
+
+    [work]
+    PBIN_URL=https://paste.work.com
+    PBIN_INBOX_TOKEN=inbox-token
+
+Environment variables (PBIN_URL, PBIN_TOKEN, PBIN_INBOX_TOKEN) always take
+precedence over the config file; they are treated as the "env" instance.
 """
+
+
+def extract_instance(argv):
+    """Pull -i/--instance out of argv before dispatching to subcommand parsers.
+
+    Returns (instance_name_or_None, remaining_argv).
+    """
+    out = []
+    instance = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-i", "--instance"):
+            if i + 1 >= len(argv):
+                die("option -i/--instance requires an argument")
+            instance = argv[i + 1]
+            i += 2
+        elif arg.startswith("--instance="):
+            instance = arg.split("=", 1)[1]
+            i += 1
+        else:
+            out.append(arg)
+            i += 1
+    return instance, out
 
 
 def parse_share(argv):
@@ -342,7 +459,8 @@ def parse_upload_or_delete(argv):
 
 def main():
     argv = sys.argv[1:]
-    url, token, inbox_token = load_config()
+    instance, argv = extract_instance(argv)
+    url, token, inbox_token = load_config(instance=instance)
 
     # inbox-only mode: PBIN_INBOX_TOKEN set, PBIN_TOKEN not set.
     # Transparently use the inbox endpoint; nerf delete/share.
