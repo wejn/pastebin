@@ -948,3 +948,72 @@ func TestSecurityInvariants(t *testing.T) {
 		}
 	})
 }
+
+// ----------------------------------------------------------------------------
+// URL linkification on paste detail page
+// ----------------------------------------------------------------------------
+
+func TestPasteView_URLLinkification(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	viewBody := func(id string) string {
+		resp := h.get(aliceSession, "/p/"+id)
+		defer resp.Body.Close()
+		return readBody(resp)
+	}
+
+	t.Run("bare https URL is linkified", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://example.com"})
+		body := viewBody(pr.ID)
+		if !strings.Contains(body, `href="https://example.com"`) {
+			t.Errorf("expected linkified URL in body, got: %s", truncate(body, 500))
+		}
+	})
+
+	t.Run("bare http URL is linkified", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "http://example.com/path?q=1"})
+		body := viewBody(pr.ID)
+		if !strings.Contains(body, `href="http://example.com/path?q=1"`) {
+			t.Errorf("expected linkified URL in body, got: %s", truncate(body, 500))
+		}
+	})
+
+	t.Run("URL with trailing newline linkifies just the URL", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://example.com\n"})
+		body := viewBody(pr.ID)
+		if !strings.Contains(body, `href="https://example.com"`) {
+			t.Errorf("expected linkified URL in body, got: %s", truncate(body, 500))
+		}
+	})
+
+	t.Run("URL followed by space and text linkifies only the URL", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://example.com see this site"})
+		body := viewBody(pr.ID)
+		if !strings.Contains(body, `href="https://example.com"`) {
+			t.Errorf("expected linkified URL in body, got: %s", truncate(body, 500))
+		}
+		if !strings.Contains(body, ` see this site`) {
+			t.Errorf("expected suffix text in body, got: %s", truncate(body, 500))
+		}
+	})
+
+	t.Run("URL followed by newline and text linkifies only the URL", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://example.com\nsome description"})
+		body := viewBody(pr.ID)
+		if !strings.Contains(body, `href="https://example.com"`) {
+			t.Errorf("expected linkified URL in body, got: %s", truncate(body, 500))
+		}
+		if !strings.Contains(body, "\nsome description") {
+			t.Errorf("expected suffix text in body, got: %s", truncate(body, 500))
+		}
+	})
+
+	t.Run("plain text is NOT linkified", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "just some text"})
+		body := viewBody(pr.ID)
+		if strings.Contains(body, "<a href=") {
+			t.Errorf("expected no link for plain text paste, got: %s", truncate(body, 500))
+		}
+	})
+}
