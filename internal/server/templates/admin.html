@@ -288,8 +288,9 @@ body.card-select-mode .card-list{padding-bottom:180px}
     <thead><tr>
       <th class="col-cb"><input type="checkbox" id="select-all" onchange="toggleAll(this.checked)" title="select all"></th>
       <th>id</th>
+      <th>raw</th>
       <th>owner</th>
-      <th>title/file</th><th>type</th><th>size</th>
+      <th>title/file</th><th>size</th>
       <th>created</th><th>expires</th><th>visibility</th><th>sharing</th><th></th>
     </tr></thead>
     <tbody>
@@ -308,9 +309,9 @@ body.card-select-mode .card-list{padding-bottom:180px}
           <a class="id" href="/p/{{.ID}}">{{.ID}}</a>{{if .SourceTokenKind.Valid}}{{if eq .SourceTokenKind.String "inbox"}}<span class="src-dot inbox" title="via inbox{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{else}}<span class="src-dot api" title="via api{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{end}}{{end}}
         </span>
       </td>
+      <td><a class="share-link" href="/p/{{.ID}}/raw">raw</a></td>
       <td class="owner">{{if eq .Owner $.User.Username}}—{{else}}{{.Owner}}{{end}}</td>
       <td class="col-title" title="{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{end}}">{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</td>
-      <td>{{if .Filename.Valid}}file{{else}}text{{end}}</td>
       <td>{{if .FileSize.Valid}}{{fmtSize .FileSize.Int64}}{{else}}—{{end}}</td>
       <td>{{fmtTime .CreatedAt}}</td>
       <td>
