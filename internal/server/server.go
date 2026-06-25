@@ -595,6 +595,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		SharedWith []string
 		ImageMeta  *imageMetadata
 		HlLang     string
+		IsURL      bool
 	}
 	view := pasteView{Paste: paste}
 
@@ -639,6 +640,12 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			paste.FileContent = sql.NullString{String: hexDumpBytes([]byte(paste.Body.String)), Valid: true}
 			paste.IsHexDump = true
 			paste.IsBinaryBody = true
+		}
+	}
+	if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing {
+		c := paste.FileContent.String
+		if strings.HasPrefix(c, "http://") || strings.HasPrefix(c, "https://") {
+			view.IsURL = true
 		}
 	}
 	if user := s.resolveUser(r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {

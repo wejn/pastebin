@@ -194,6 +194,8 @@ button.qr-btn:hover{color:var(--text);border-color:#888}
     </select>
   </div>
   <pre id="hl-pre"><code id="hl-code">{{.FileContent.String}}</code></pre>
+  {{else if .IsURL}}
+  <pre><a href="{{.FileContent.String}}" target="_blank" rel="noopener noreferrer">{{.FileContent.String}}</a></pre>
   {{else}}
   <pre>{{.FileContent.String}}</pre>
   {{end}}
