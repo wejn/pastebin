@@ -1017,3 +1017,129 @@ func TestPasteView_URLLinkification(t *testing.T) {
 		}
 	})
 }
+
+// ----------------------------------------------------------------------------
+// Direct URL links on admin index page
+// ----------------------------------------------------------------------------
+
+func TestAdminIndex_URLLinks(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+	bobSession := h.loginAs("bob")
+
+	adminBody := func(c *http.Client, path string) string {
+		resp := h.get(c, path)
+		defer resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		return readBody(resp)
+	}
+
+	sliceBetween := func(s, start, end string) string {
+		i := strings.Index(s, start)
+		if i == -1 {
+			return ""
+		}
+		rest := s[i:]
+		j := strings.Index(rest, end)
+		if j == -1 {
+			return rest
+		}
+		return rest[:j+len(end)]
+	}
+
+	t.Run("URL paste shows direct url link in desktop row and mobile menu", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://example.com/path?a=1&b=2\nextra note"})
+		body := adminBody(aliceSession, "/admin")
+
+		row := sliceBetween(body, `id="row-`+pr.ID+`"`, `</tr>`)
+		if row == "" {
+			t.Fatalf("missing desktop row for %s", pr.ID)
+		}
+		expectedDesktop := `<a class="share-link" href="https://example.com/path?a=1&amp;b=2" target="_blank" rel="noopener noreferrer" title="https://example.com/path?a=1&amp;b=2">url</a>`
+		if !strings.Contains(row, expectedDesktop) {
+			t.Errorf("expected direct url link in desktop row, got:\n%s", row)
+		}
+		if strings.Contains(row, `/p/`+pr.ID+`/raw`) {
+			t.Errorf("did not expect /raw link in desktop row for URL paste, got:\n%s", row)
+		}
+
+		menu := sliceBetween(body, `id="dm-`+pr.ID+`"`, `</div>`)
+		if menu == "" {
+			t.Fatalf("missing mobile dot-menu for %s", pr.ID)
+		}
+		expectedMenu := `<a href="https://example.com/path?a=1&amp;b=2" target="_blank" rel="noopener noreferrer" title="https://example.com/path?a=1&amp;b=2">url</a>`
+		if !strings.Contains(menu, expectedMenu) {
+			t.Errorf("expected direct url link in mobile dot-menu, got:\n%s", menu)
+		}
+		if strings.Contains(menu, `/p/`+pr.ID+`/raw`) {
+			t.Errorf("did not expect /raw link in mobile dot-menu for URL paste, got:\n%s", menu)
+		}
+
+		// /p/{id}/raw itself must remain unchanged plain text with CSP sandbox
+		rawResp := h.get(aliceSession, "/p/"+pr.ID+"/raw")
+		defer rawResp.Body.Close()
+		h.assertStatus(rawResp, http.StatusOK)
+		h.assertHeader(rawResp, "Content-Type", "text/plain")
+		h.assertHeader(rawResp, "Content-Security-Policy", "sandbox")
+		if got := readBody(rawResp); got != "https://example.com/path?a=1&b=2\nextra note" {
+			t.Errorf("unexpected /raw content: %q", got)
+		}
+	})
+
+	t.Run("plain text, image, and syntax-highlighted files keep raw link", func(t *testing.T) {
+		_, txtPR := h.createPasteAPI(h.aliceToken, pasteOpts{body: "not a url"})
+		_, imgPR := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "pic.png", fileContent: []byte("\x89PNG\r\n\x1a\n"), fileType: "image/png",
+		})
+		_, mdPR := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "notes.md", fileContent: []byte("https://example.com/in-markdown\n"), fileType: "text/plain",
+		})
+
+		body := adminBody(aliceSession, "/admin")
+		for _, id := range []string{txtPR.ID, imgPR.ID, mdPR.ID} {
+			row := sliceBetween(body, `id="row-`+id+`"`, `</tr>`)
+			if !strings.Contains(row, `<a class="share-link" href="/p/`+id+`/raw">raw</a>`) {
+				t.Errorf("expected raw link for %s in desktop row, got:\n%s", id, row)
+			}
+			menu := sliceBetween(body, `id="dm-`+id+`"`, `</div>`)
+			if !strings.Contains(menu, `<a href="/p/`+id+`/raw">raw</a>`) {
+				t.Errorf("expected raw link for %s in mobile menu, got:\n%s", id, menu)
+			}
+		}
+	})
+
+	t.Run("shared non-manageable URL paste shows url link on mobile card", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "http://shared.example.org/item"})
+		req, _ := http.NewRequest("POST", h.url("/api/paste/"+pr.ID+"/share"), strings.NewReader("username=bob"))
+		req.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		shareResp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("share request failed: %v", err)
+		}
+		shareResp.Body.Close()
+		h.assertStatus(shareResp, http.StatusOK)
+
+		body := adminBody(bobSession, "/admin")
+		card := sliceBetween(body, `id="card-`+pr.ID+`"`, `</div>`+"\n  </div>")
+		if card == "" {
+			// Fallback: take slice from card start to next card or end of card-list
+			card = sliceBetween(body, `id="card-`+pr.ID+`"`, `</main>`)
+		}
+		expected := `<a class="share-link" href="http://shared.example.org/item" target="_blank" rel="noopener noreferrer" title="http://shared.example.org/item">url</a>`
+		if !strings.Contains(card, expected) {
+			t.Errorf("expected direct url link in non-manageable mobile card, got:\n%s", truncate(card, 1200))
+		}
+	})
+
+	t.Run("all=1 mode also renders direct url link", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://allmode.example.com"})
+		body := adminBody(aliceSession, "/admin?all=1")
+		row := sliceBetween(body, `id="row-`+pr.ID+`"`, `</tr>`)
+		expected := `<a class="share-link" href="https://allmode.example.com" target="_blank" rel="noopener noreferrer" title="https://allmode.example.com">url</a>`
+		if !strings.Contains(row, expected) {
+			t.Errorf("expected direct url link in ?all=1 mode, got:\n%s", row)
+		}
+	})
+}
+

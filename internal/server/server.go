@@ -645,17 +645,10 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing {
-		c := paste.FileContent.String
-		if strings.HasPrefix(c, "http://") || strings.HasPrefix(c, "https://") {
-			if i := strings.IndexAny(c, " \t\n\r"); i == -1 {
-				view.IsURL = true
-				view.URLContent = c
-				view.URLSuffix = ""
-			} else {
-				view.IsURL = true
-				view.URLContent = c[:i]
-				view.URLSuffix = c[i:]
-			}
+		if u, suffix, ok := extractLeadingURL(paste.FileContent.String); ok {
+			view.IsURL = true
+			view.URLContent = u
+			view.URLSuffix = suffix
 		}
 	}
 	if user := s.resolveUser(r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {
@@ -874,7 +867,99 @@ func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/login", http.StatusFound)
 }
 
-const loadAllLimit = 500
+const (
+	loadAllLimit    = 500
+	urlProbeInitial = 4096
+	urlProbeMax     = 64 * 1024
+)
+
+// extractLeadingURL returns the leading whitespace-delimited http:// or https://
+// URL token and any remaining suffix from s.
+func extractLeadingURL(s string) (url, suffix string, ok bool) {
+	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+		return "", "", false
+	}
+	if i := strings.IndexAny(s, " \t\n\r"); i == -1 {
+		return s, "", true
+	} else {
+		return s[:i], s[i:], true
+	}
+}
+
+type adminPasteRow struct {
+	store.PasteRow
+	DetectedURL string
+}
+
+func enrichAdminRows(pastes []store.PasteRow) []adminPasteRow {
+	rows := make([]adminPasteRow, len(pastes))
+	for i, p := range pastes {
+		rows[i] = adminPasteRow{
+			PasteRow:    p,
+			DetectedURL: detectPasteRowURL(p),
+		}
+	}
+	return rows
+}
+
+// detectPasteRowURL returns the leading URL for a paste row if pasteShow would
+// linkify it as a URL (plain text, not image/zip/binary/syntax-highlighted code).
+func detectPasteRowURL(p store.PasteRow) string {
+	if p.FilePath.Valid {
+		ct := ""
+		if p.ContentType.Valid {
+			ct = p.ContentType.String
+		}
+		if isImageContent(ct) || isZipFile(p.ContentType, p.Filename) {
+			return ""
+		}
+		looksLikeText := isTextContent(p.ContentType)
+		if !looksLikeText && p.Filename.Valid {
+			looksLikeText = isTextExtension(p.Filename.String)
+		}
+		if !looksLikeText {
+			return ""
+		}
+		fn := ""
+		if p.Filename.Valid {
+			fn = p.Filename.String
+		}
+		if detectHlLang(fn, ct) != "" {
+			return ""
+		}
+		f, err := os.Open(p.FilePath.String)
+		if err != nil {
+			return ""
+		}
+		defer f.Close()
+
+		buf := make([]byte, urlProbeInitial)
+		n, err := io.ReadFull(f, buf)
+		if n == 0 {
+			return ""
+		}
+		s := string(buf[:n])
+		u, _, ok := extractLeadingURL(s)
+		if !ok {
+			return ""
+		}
+		if len(u) < n || err == io.EOF || err == io.ErrUnexpectedEOF {
+			return u
+		}
+		rest, _ := io.ReadAll(io.LimitReader(f, urlProbeMax-urlProbeInitial))
+		u, _, _ = extractLeadingURL(s + string(rest))
+		return u
+	}
+	if p.Body.Valid && p.Body.String != "" {
+		if !isPrintableText(p.Body.String) {
+			return ""
+		}
+		if u, _, ok := extractLeadingURL(p.Body.String); ok {
+			return u
+		}
+	}
+	return ""
+}
 
 func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	user := s.requireSession(w, r)
@@ -911,7 +996,7 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		s.render(w, "admin.html", map[string]interface{}{
 			"User":       user,
-			"Pastes":     pastes,
+			"Pastes":     enrichAdminRows(pastes),
 			"Page":       1,
 			"HasMore":    false,
 			"TotalPages": 1,
@@ -949,7 +1034,7 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "admin.html", map[string]interface{}{
 		"User":       user,
-		"Pastes":     pastes,
+		"Pastes":     enrichAdminRows(pastes),
 		"Page":       page,
 		"HasMore":    hasMore,
 		"TotalPages": totalPages,

@@ -311,7 +311,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
           <a class="id" href="/p/{{.ID}}">{{.ID}}</a>{{if .SourceTokenKind.Valid}}{{if eq .SourceTokenKind.String "inbox"}}<span class="src-dot inbox" title="via inbox{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{else}}<span class="src-dot api" title="via api{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{end}}{{end}}
         </span>
       </td>
-      <td><a class="share-link" href="/p/{{.ID}}/raw">raw</a></td>
+      <td>{{if .DetectedURL}}<a class="share-link" href="{{.DetectedURL}}" target="_blank" rel="noopener noreferrer" title="{{.DetectedURL}}">url</a>{{else}}<a class="share-link" href="/p/{{.ID}}/raw">raw</a>{{end}}</td>
       <td class="owner">{{if eq .Owner $.User.Username}}—{{else}}{{.Owner}}{{end}}</td>
       <td class="col-title" title="{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{end}}">{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}—{{end}}</td>
       <td>{{if .FileSize.Valid}}{{fmtSize .FileSize.Int64}}{{else}}—{{end}}</td>
@@ -399,7 +399,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
       {{if .ExpiresAt.Valid}}<span class="card-meta-item">{{if $expired}}<span style="color:#f06060">expired</span>{{else}}exp {{.ExpiresAt.String | fmtTime}}{{end}}</span>{{end}}
     </div>
     {{if not $canManage}}
-    <div><a class="share-link" href="/p/{{.ID}}/raw">raw</a></div>
+    <div>{{if .DetectedURL}}<a class="share-link" href="{{.DetectedURL}}" target="_blank" rel="noopener noreferrer" title="{{.DetectedURL}}">url</a>{{else}}<a class="share-link" href="/p/{{.ID}}/raw">raw</a>{{end}}</div>
     {{else}}
     <div class="card-bottom">
       <div class="card-left">
@@ -411,7 +411,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
       <div class="dot-menu-wrap">
         <button class="dot-btn" onclick="toggleDotMenu('dm-{{.ID}}',event)" title="more actions"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
         <div class="dot-menu" id="dm-{{.ID}}">
-          <a href="/p/{{.ID}}/raw">raw</a>
+          {{if .DetectedURL}}<a href="{{.DetectedURL}}" target="_blank" rel="noopener noreferrer" title="{{.DetectedURL}}">url</a>{{else}}<a href="/p/{{.ID}}/raw">raw</a>{{end}}
           <hr class="dot-menu-sep">
           <a href="/admin/paste/{{.ID}}/share" class="dot-menu-item"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg> manage sharing{{if gt .ShareCount 0}} ({{.ShareCount}}){{end}}</a>
           <hr class="dot-menu-sep">

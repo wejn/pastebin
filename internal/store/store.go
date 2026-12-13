@@ -202,16 +202,18 @@ type ListParams struct {
 }
 
 type PasteRow struct {
-	ID          string
-	Owner       string
-	Title       sql.NullString
-	Filename    sql.NullString
-	ContentType sql.NullString
-	FileSize    sql.NullInt64
-	Public      bool
-	ExpiresAt   sql.NullString
-	CreatedAt   string
-	ShareCount        int
+	ID               string
+	Owner            string
+	Title            sql.NullString
+	Body             sql.NullString
+	Filename         sql.NullString
+	ContentType      sql.NullString
+	FilePath         sql.NullString
+	FileSize         sql.NullInt64
+	Public           bool
+	ExpiresAt        sql.NullString
+	CreatedAt        string
+	ShareCount       int
 	SourceTokenKind  sql.NullString
 	SourceTokenLabel sql.NullString
 }
@@ -221,7 +223,7 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 		p.Limit = 50
 	}
 	base := `
-		SELECT p.id, p.owner, p.title, p.filename, p.content_type, p.file_size,
+		SELECT p.id, p.owner, p.title, p.body, p.filename, p.content_type, p.file_path, p.file_size,
 		       p.public, p.expires_at, p.created_at,
 		       (SELECT COUNT(*) FROM paste_shares WHERE paste_id = p.id) AS share_count,
 		       t.kind, t.label
@@ -249,8 +251,8 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 	for rows.Next() {
 		var r PasteRow
 		var pub int
-		if err := rows.Scan(&r.ID, &r.Owner, &r.Title, &r.Filename, &r.ContentType,
-			&r.FileSize, &pub, &r.ExpiresAt, &r.CreatedAt, &r.ShareCount,
+		if err := rows.Scan(&r.ID, &r.Owner, &r.Title, &r.Body, &r.Filename, &r.ContentType,
+			&r.FilePath, &r.FileSize, &pub, &r.ExpiresAt, &r.CreatedAt, &r.ShareCount,
 			&r.SourceTokenKind, &r.SourceTokenLabel); err != nil {
 			return nil, err
 		}
