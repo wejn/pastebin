@@ -204,6 +204,9 @@ func (h *harness) doCreatePaste(path, bearerToken string, opts pasteOpts) (*http
 		fw.Write(opts.fileContent)
 	} else if opts.body != "" {
 		mw.WriteField("body", opts.body)
+		if opts.filename != "" {
+			mw.WriteField("filename", opts.filename)
+		}
 	}
 	mw.Close()
 

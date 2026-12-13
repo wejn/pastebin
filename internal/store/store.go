@@ -24,6 +24,8 @@ type Paste struct {
 	Public      bool
 	ExpiresAt   sql.NullString
 	CreatedAt   string
+	UpdatedAt   sql.NullString
+	UpdatedBy   sql.NullString
 	// FileContent is populated on demand when file is text and rendered inline.
 	FileContent sql.NullString
 	// IsHexDump is true when FileContent contains an xxd-style hex dump.
@@ -33,8 +35,8 @@ type Paste struct {
 	// IsZipListing is true when FileContent contains a zip directory listing.
 	IsZipListing bool
 	// Attribution
-	SourceTokenID  sql.NullInt64
-	SourceTokenKind sql.NullString
+	SourceTokenID    sql.NullInt64
+	SourceTokenKind  sql.NullString
 	SourceTokenLabel sql.NullString
 }
 
@@ -213,6 +215,7 @@ type PasteRow struct {
 	Public           bool
 	ExpiresAt        sql.NullString
 	CreatedAt        string
+	UpdatedAt        sql.NullString
 	ShareCount       int
 	SourceTokenKind  sql.NullString
 	SourceTokenLabel sql.NullString
@@ -224,7 +227,7 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 	}
 	base := `
 		SELECT p.id, p.owner, p.title, p.body, p.filename, p.content_type, p.file_path, p.file_size,
-		       p.public, p.expires_at, p.created_at,
+		       p.public, p.expires_at, p.created_at, p.updated_at,
 		       (SELECT COUNT(*) FROM paste_shares WHERE paste_id = p.id) AS share_count,
 		       t.kind, t.label
 		FROM pastes p LEFT JOIN tokens t ON t.id = p.source_token_id`
@@ -252,7 +255,7 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 		var r PasteRow
 		var pub int
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Title, &r.Body, &r.Filename, &r.ContentType,
-			&r.FilePath, &r.FileSize, &pub, &r.ExpiresAt, &r.CreatedAt, &r.ShareCount,
+			&r.FilePath, &r.FileSize, &pub, &r.ExpiresAt, &r.CreatedAt, &r.UpdatedAt, &r.ShareCount,
 			&r.SourceTokenKind, &r.SourceTokenLabel); err != nil {
 			return nil, err
 		}
@@ -367,16 +370,194 @@ func (s *Store) ClearExpiry(id, owner string, isAdmin bool) error {
 	return err
 }
 
+type Revision struct {
+	ID          int64
+	PasteID     string
+	Rev         int
+	Title       sql.NullString
+	Filename    sql.NullString
+	ContentType sql.NullString
+	Body        string
+	EditedBy    string
+	CreatedAt   string
+}
+
+type RevisionMeta struct {
+	Rev         int    `json:"rev"`
+	Title       string `json:"title"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	EditedBy    string `json:"edited_by"`
+	CreatedAt   string `json:"created_at"`
+	Size        int    `json:"size"`
+}
+
+type UpdateParams struct {
+	Title        string
+	Filename     string
+	ContentType  string
+	FileSize     int64
+	Body         *string // non-nil only for legacy body-column pastes
+	PrevBody     string
+	EditedBy     string
+	SaveRevision bool
+}
+
+// Update updates a paste's metadata (and body for legacy rows), optionally
+// archiving the previous state as a revision in paste_revisions.
+// Returns the resulting latest revision number (1 if never revised).
+func (s *Store) Update(id, requester string, isAdmin bool, params UpdateParams) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var owner, createdAt string
+	var curTitle, curFilename, curContentType, updatedAt, updatedBy sql.NullString
+	err = tx.QueryRow(`
+		SELECT owner, title, filename, content_type, created_at, updated_at, updated_by
+		FROM pastes WHERE id=?`, id).
+		Scan(&owner, &curTitle, &curFilename, &curContentType, &createdAt, &updatedAt, &updatedBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !isAdmin && owner != requester {
+		return 0, ErrForbidden
+	}
+
+	var maxRev int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(rev), 0) FROM paste_revisions WHERE paste_id=?`, id).Scan(&maxRev); err != nil {
+		return 0, err
+	}
+
+	if params.SaveRevision {
+		prevCreated := createdAt
+		if updatedAt.Valid && updatedAt.String != "" {
+			prevCreated = updatedAt.String
+		}
+		prevAuthor := owner
+		if updatedBy.Valid && updatedBy.String != "" {
+			prevAuthor = updatedBy.String
+		}
+		nextRev := maxRev + 1
+		_, err = tx.Exec(`
+			INSERT INTO paste_revisions (paste_id, rev, title, filename, content_type, body, edited_by, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, nextRev, curTitle, curFilename, curContentType, params.PrevBody, prevAuthor, prevCreated,
+		)
+		if err != nil {
+			return 0, err
+		}
+		maxRev = nextRev
+	}
+
+	nullStr := func(v string) interface{} {
+		if v == "" {
+			return nil
+		}
+		return v
+	}
+	nullInt := func(v int64) interface{} {
+		if v == 0 {
+			return nil
+		}
+		return v
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	if params.Body != nil {
+		_, err = tx.Exec(`
+			UPDATE pastes
+			SET title=?, body=?, filename=?, content_type=?, file_size=?, updated_at=?, updated_by=?
+			WHERE id=?`,
+			nullStr(params.Title), *params.Body, nullStr(params.Filename), nullStr(params.ContentType),
+			nullInt(params.FileSize), now, params.EditedBy, id,
+		)
+	} else {
+		_, err = tx.Exec(`
+			UPDATE pastes
+			SET title=?, filename=?, content_type=?, file_size=?, updated_at=?, updated_by=?
+			WHERE id=?`,
+			nullStr(params.Title), nullStr(params.Filename), nullStr(params.ContentType),
+			nullInt(params.FileSize), now, params.EditedBy, id,
+		)
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return maxRev + 1, nil
+}
+
+// ListRevisions returns metadata for all archived revisions of a paste, newest first.
+func (s *Store) ListRevisions(pasteID string) ([]RevisionMeta, error) {
+	rows, err := s.db.Query(`
+		SELECT rev, title, filename, content_type, edited_by, created_at, length(CAST(body AS BLOB))
+		FROM paste_revisions
+		WHERE paste_id=?
+		ORDER BY rev DESC`, pasteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []RevisionMeta
+	for rows.Next() {
+		var m RevisionMeta
+		var title, filename, ct sql.NullString
+		if err := rows.Scan(&m.Rev, &title, &filename, &ct, &m.EditedBy, &m.CreatedAt, &m.Size); err != nil {
+			return nil, err
+		}
+		m.Title = title.String
+		m.Filename = filename.String
+		m.ContentType = ct.String
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// GetRevision returns a specific archived revision of a paste.
+func (s *Store) GetRevision(pasteID string, rev int) (*Revision, error) {
+	var r Revision
+	err := s.db.QueryRow(`
+		SELECT id, paste_id, rev, title, filename, content_type, body, edited_by, created_at
+		FROM paste_revisions
+		WHERE paste_id=? AND rev=?`, pasteID, rev).
+		Scan(&r.ID, &r.PasteID, &r.Rev, &r.Title, &r.Filename, &r.ContentType, &r.Body, &r.EditedBy, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// CountRevisions returns the number of archived revisions for a paste.
+func (s *Store) CountRevisions(pasteID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM paste_revisions WHERE paste_id=?`, pasteID).Scan(&n)
+	return n, err
+}
+
 func (s *Store) getByID(id string) (*Paste, error) {
 	var p Paste
 	var pub int
 	err := s.db.QueryRow(`
 		SELECT p.id, p.owner, p.title, p.body, p.filename, p.content_type, p.file_path,
-		       p.file_size, p.public, p.expires_at, p.created_at, t.kind, t.label
+		       p.file_size, p.public, p.expires_at, p.created_at, p.updated_at, p.updated_by,
+		       t.kind, t.label
 		FROM pastes p LEFT JOIN tokens t ON t.id = p.source_token_id
 		WHERE p.id=?`, id).
 		Scan(&p.ID, &p.Owner, &p.Title, &p.Body, &p.Filename, &p.ContentType,
-			&p.FilePath, &p.FileSize, &pub, &p.ExpiresAt, &p.CreatedAt,
+			&p.FilePath, &p.FileSize, &pub, &p.ExpiresAt, &p.CreatedAt, &p.UpdatedAt, &p.UpdatedBy,
 			&p.SourceTokenKind, &p.SourceTokenLabel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

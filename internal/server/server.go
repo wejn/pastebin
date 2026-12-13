@@ -113,7 +113,11 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	s.mux.HandleFunc("GET /inbox/{token}", s.inboxPage)
 	s.mux.HandleFunc("POST /inbox/{token}", s.inboxCreate)
 	s.mux.HandleFunc("POST /api/paste", s.apiCreate)
+	s.mux.HandleFunc("PUT /api/paste/{id}", s.apiUpdate)
 	s.mux.HandleFunc("DELETE /api/paste/{id}", s.apiDelete)
+	s.mux.HandleFunc("GET /api/paste/{id}/revisions", s.apiRevisionList)
+	s.mux.HandleFunc("GET /api/paste/{id}/revisions/{rev}", s.apiRevisionGet)
+	s.mux.HandleFunc("POST /api/paste/{id}/restore/{rev}", s.apiRevisionRestore)
 	s.mux.HandleFunc("POST /api/paste/{id}/share", s.apiShareAdd)
 	s.mux.HandleFunc("DELETE /api/paste/{id}/share/{username}", s.apiShareRemove)
 	s.mux.HandleFunc("GET /api/paste/{id}/share", s.apiShareList)
@@ -349,10 +353,16 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
 			return
 		}
+		customName := sanitizeFilename(r.FormValue("filename"))
 		ext := ".txt"
 		if !isPrintableText(bodyText) {
 			ext = ".bin"
 			contentType = "application/octet-stream"
+		} else if customName != "" {
+			if e := filepath.Ext(customName); e != "" {
+				ext = e
+			}
+			contentType = resolveEditedContentType(customName, "text/plain; charset=utf-8")
 		} else {
 			contentType = "text/plain; charset=utf-8"
 		}
@@ -362,7 +372,11 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		filePath = dest
-		filename = pasteID + ext
+		if customName != "" && isPrintableText(bodyText) {
+			filename = customName
+		} else {
+			filename = pasteID + ext
+		}
 		fileSize = int64(len(data))
 
 	default:
@@ -447,16 +461,22 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		fileSize = mh.Size
 
 	case bodyText != "":
-		// Text/body upload — write to disk, detect content type from bytes
+		// Text/body upload — write to disk, detect content type from bytes/filename
 		data := []byte(bodyText)
 		if int64(len(data)) > s.cfg.MaxFileSize {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
 			return
 		}
+		customName := sanitizeFilename(r.FormValue("filename"))
 		ext := ".txt"
 		if !isPrintableText(bodyText) {
 			ext = ".bin"
 			contentType = "application/octet-stream"
+		} else if customName != "" {
+			if e := filepath.Ext(customName); e != "" {
+				ext = e
+			}
+			contentType = resolveEditedContentType(customName, "text/plain; charset=utf-8")
 		} else {
 			contentType = "text/plain; charset=utf-8"
 		}
@@ -466,7 +486,11 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		filePath = dest
-		filename = pasteID + ext
+		if customName != "" && isPrintableText(bodyText) {
+			filename = customName
+		} else {
+			filename = pasteID + ext
+		}
 		fileSize = int64(len(data))
 
 	default:
@@ -501,6 +525,134 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]string{"id": p.ID, "url": base + "/p/" + p.ID})
 }
 
+func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	paste, err := s.store.GetAdmin(id)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	if !user.IsAdmin && paste.Owner != user.Username {
+		jsonErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if !isEditableText(paste) {
+		jsonErr(w, http.StatusUnprocessableEntity, "paste is not editable text")
+		return
+	}
+
+	if err := r.ParseMultipartForm(s.cfg.MaxFileSize + 1024); err != nil {
+		if err2 := r.ParseForm(); err2 != nil {
+			jsonErr(w, http.StatusBadRequest, "cannot parse request")
+			return
+		}
+	}
+
+	curBody, err := readPasteText(paste)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "cannot read paste content")
+		return
+	}
+
+	newBody := curBody
+	bodyVal, hasBody := postFormField(r, "body")
+	if hasBody {
+		if int64(len(bodyVal)) > s.cfg.MaxFileSize {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
+			return
+		}
+		if !isPrintableText(bodyVal) {
+			jsonErr(w, http.StatusUnprocessableEntity, "binary content not allowed in text edit")
+			return
+		}
+		newBody = bodyVal
+	}
+
+	newTitle := paste.Title.String
+	if titleVal, ok := postFormField(r, "title"); ok {
+		newTitle = strings.TrimSpace(titleVal)
+	}
+
+	newFilename := paste.Filename.String
+	newCT := paste.ContentType.String
+	if fnVal, ok := postFormField(r, "filename"); ok {
+		trimmed := strings.TrimSpace(fnVal)
+		if trimmed != "" {
+			clean := sanitizeFilename(trimmed)
+			if clean == "" {
+				jsonErr(w, http.StatusBadRequest, "invalid filename")
+				return
+			}
+			if !isAllowedTextEditFilename(clean) {
+				jsonErr(w, http.StatusUnprocessableEntity, "filename extension is not text-based")
+				return
+			}
+			newFilename = clean
+			newCT = resolveEditedContentType(newFilename, newCT)
+		}
+	}
+	if !hasBody && !postFormHas(r, "title") && !postFormHas(r, "filename") {
+		jsonErr(w, http.StatusBadRequest, "provide body, title, or filename")
+		return
+	}
+
+	changed := newBody != curBody || newTitle != paste.Title.String || newFilename != paste.Filename.String
+	if !changed {
+		revCount, _ := s.store.CountRevisions(id)
+		jsonOK(w, map[string]interface{}{
+			"ok":      true,
+			"id":      paste.ID,
+			"changed": false,
+			"rev":     revCount + 1,
+			"url":     s.baseURL(r) + "/p/" + paste.ID,
+		})
+		return
+	}
+
+	var legacyBody *string
+	if paste.FilePath.Valid {
+		if newBody != curBody {
+			if err := writeFileAtomic(paste.FilePath.String, []byte(newBody)); err != nil {
+				jsonErr(w, http.StatusInternalServerError, "cannot write file")
+				return
+			}
+		}
+	} else {
+		b := newBody
+		legacyBody = &b
+	}
+
+	newRev, err := s.store.Update(id, user.Username, user.IsAdmin, store.UpdateParams{
+		Title:        newTitle,
+		Filename:     newFilename,
+		ContentType:  newCT,
+		FileSize:     int64(len(newBody)),
+		Body:         legacyBody,
+		PrevBody:     curBody,
+		EditedBy:     user.Username,
+		SaveRevision: true,
+	})
+	if err != nil {
+		if paste.FilePath.Valid && newBody != curBody {
+			_ = writeFileAtomic(paste.FilePath.String, []byte(curBody))
+		}
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+
+	jsonOK(w, map[string]interface{}{
+		"ok":      true,
+		"id":      paste.ID,
+		"changed": true,
+		"rev":     newRev,
+		"url":     s.baseURL(r) + "/p/" + paste.ID,
+	})
+}
+
 func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request) {
 	user := s.requireBearer(w, r)
 	if user == nil {
@@ -516,6 +668,148 @@ func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request) {
 		os.Remove(fi.Path)
 	}
 	jsonOK(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) apiRevisionList(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	paste, err := s.store.GetAdmin(id)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	if !user.IsAdmin && paste.Owner != user.Username {
+		jsonErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	revs, err := s.store.ListRevisions(id)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if revs == nil {
+		revs = []store.RevisionMeta{}
+	}
+	jsonOK(w, map[string]interface{}{
+		"paste_id":    id,
+		"current_rev": len(revs) + 1,
+		"revisions":   revs,
+	})
+}
+
+func (s *Server) apiRevisionGet(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	paste, err := s.store.GetAdmin(id)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	if !user.IsAdmin && paste.Owner != user.Username {
+		jsonErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	revNum, err := strconv.Atoi(r.PathValue("rev"))
+	if err != nil || revNum <= 0 {
+		jsonErr(w, http.StatusBadRequest, "invalid revision")
+		return
+	}
+	rev, err := s.store.GetRevision(id, revNum)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	jsonOK(w, map[string]interface{}{
+		"paste_id":     rev.PasteID,
+		"rev":          rev.Rev,
+		"title":        rev.Title.String,
+		"filename":     rev.Filename.String,
+		"content_type": rev.ContentType.String,
+		"body":         rev.Body,
+		"edited_by":    rev.EditedBy,
+		"created_at":   rev.CreatedAt,
+	})
+}
+
+func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	paste, err := s.store.GetAdmin(id)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	if !user.IsAdmin && paste.Owner != user.Username {
+		jsonErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if !isEditableText(paste) {
+		jsonErr(w, http.StatusUnprocessableEntity, "paste is not editable text")
+		return
+	}
+	revNum, err := strconv.Atoi(r.PathValue("rev"))
+	if err != nil || revNum <= 0 {
+		jsonErr(w, http.StatusBadRequest, "invalid revision")
+		return
+	}
+	rev, err := s.store.GetRevision(id, revNum)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	curBody, err := readPasteText(paste)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "cannot read paste content")
+		return
+	}
+
+	var legacyBody *string
+	if paste.FilePath.Valid {
+		if rev.Body != curBody {
+			if err := writeFileAtomic(paste.FilePath.String, []byte(rev.Body)); err != nil {
+				jsonErr(w, http.StatusInternalServerError, "cannot write file")
+				return
+			}
+		}
+	} else {
+		b := rev.Body
+		legacyBody = &b
+	}
+
+	newRev, err := s.store.Update(id, user.Username, user.IsAdmin, store.UpdateParams{
+		Title:        rev.Title.String,
+		Filename:     rev.Filename.String,
+		ContentType:  rev.ContentType.String,
+		FileSize:     int64(len(rev.Body)),
+		Body:         legacyBody,
+		PrevBody:     curBody,
+		EditedBy:     user.Username,
+		SaveRevision: true,
+	})
+	if err != nil {
+		if paste.FilePath.Valid && rev.Body != curBody {
+			_ = writeFileAtomic(paste.FilePath.String, []byte(curBody))
+		}
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+
+	jsonOK(w, map[string]interface{}{
+		"ok":            true,
+		"id":            id,
+		"restored_from": revNum,
+		"rev":           newRev,
+		"url":           s.baseURL(r) + "/p/" + id,
+	})
 }
 
 // ---- API share endpoints ---------------------------------------------------
@@ -591,15 +885,46 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	}
 	type pasteView struct {
 		*store.Paste
-		IsOwner    bool
-		SharedWith []string
-		ImageMeta  *imageMetadata
-		HlLang     string
-		IsURL      bool
-		URLContent string
-		URLSuffix  string
+		IsOwner        bool
+		IsEditable     bool
+		IsMarkdown     bool
+		ViewMode       string // "rendered" | "source" | "diff" | ""
+		MarkdownHTML   template.HTML
+		RawEditText    string
+		EditOnLoad     bool
+		SharedWith     []string
+		ImageMeta      *imageMetadata
+		HlLang         string
+		IsURL          bool
+		URLContent     string
+		URLSuffix      string
+		RevisionCount  int
+		CurrentRev     int
+		ViewingRev     int // 0 = latest
+		ViewingRevMeta *store.Revision
+		Revisions      []store.RevisionMeta
+		DiffText       string
+		DiffFromLabel  string
+		DiffToLabel    string
 	}
 	view := pasteView{Paste: paste}
+
+	if user := s.resolveUser(r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {
+		view.IsOwner = true
+		view.SharedWith, _ = s.store.ListShares(id)
+		view.Revisions, _ = s.store.ListRevisions(id)
+		view.RevisionCount = len(view.Revisions)
+		view.CurrentRev = view.RevisionCount + 1
+	}
+
+	q := r.URL.Query()
+	// Revision history and diffs are strictly owner/admin only.
+	if q.Has("rev") || q.Has("diff") {
+		if !view.IsOwner {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	}
 
 	if paste.FilePath.Valid {
 		ct := ""
@@ -638,23 +963,109 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		// Legacy: old paste stored in body column rather than on disk.
 		if isPrintableText(paste.Body.String) {
 			paste.FileContent = sql.NullString{String: paste.Body.String, Valid: true}
+			view.HlLang = detectHlLang(paste.Filename.String, paste.ContentType.String)
 		} else {
 			paste.FileContent = sql.NullString{String: hexDumpBytes([]byte(paste.Body.String)), Valid: true}
 			paste.IsHexDump = true
 			paste.IsBinaryBody = true
 		}
 	}
+
+	view.IsEditable = isEditableText(paste)
+	latestBody := ""
 	if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing {
-		if u, suffix, ok := extractLeadingURL(paste.FileContent.String); ok {
+		latestBody = paste.FileContent.String
+		if view.IsOwner && view.IsEditable {
+			view.RawEditText = latestBody
+		}
+	}
+
+	// Historical revision view (?rev=N)
+	if revStr := q.Get("rev"); revStr != "" {
+		revNum, err := strconv.Atoi(revStr)
+		if err != nil || revNum <= 0 {
+			http.Error(w, "invalid revision", http.StatusBadRequest)
+			return
+		}
+		if revNum > view.CurrentRev {
+			http.Error(w, "revision not found", http.StatusNotFound)
+			return
+		}
+		if revNum < view.CurrentRev {
+			rev, err := s.store.GetRevision(id, revNum)
+			if err != nil {
+				http.Error(w, err.Error(), storeStatus(err))
+				return
+			}
+			view.ViewingRev = revNum
+			view.ViewingRevMeta = rev
+			paste.Title = rev.Title
+			paste.Filename = rev.Filename
+			paste.ContentType = rev.ContentType
+			paste.FileSize = sql.NullInt64{Int64: int64(len(rev.Body)), Valid: true}
+			paste.FileContent = sql.NullString{String: rev.Body, Valid: true}
+			view.HlLang = detectHlLang(rev.Filename.String, rev.ContentType.String)
+		}
+	}
+
+	// Unified diff view (?diff=1|prev|latest)
+	if diffMode := q.Get("diff"); diffMode != "" && view.RevisionCount > 0 {
+		var fromLabel, toLabel, fromText, toText string
+		if view.ViewingRev > 0 {
+			if diffMode == "latest" || view.ViewingRev == 1 {
+				fromLabel = fmt.Sprintf("rev %d", view.ViewingRev)
+				toLabel = fmt.Sprintf("rev %d (latest)", view.CurrentRev)
+				fromText = view.ViewingRevMeta.Body
+				toText = latestBody
+			} else {
+				prevRev, err := s.store.GetRevision(id, view.ViewingRev-1)
+				if err != nil {
+					http.Error(w, err.Error(), storeStatus(err))
+					return
+				}
+				fromLabel = fmt.Sprintf("rev %d", prevRev.Rev)
+				toLabel = fmt.Sprintf("rev %d", view.ViewingRev)
+				fromText = prevRev.Body
+				toText = view.ViewingRevMeta.Body
+			}
+		} else {
+			prevRev, err := s.store.GetRevision(id, view.RevisionCount)
+			if err != nil {
+				http.Error(w, err.Error(), storeStatus(err))
+				return
+			}
+			fromLabel = fmt.Sprintf("rev %d", prevRev.Rev)
+			toLabel = fmt.Sprintf("rev %d (latest)", view.CurrentRev)
+			fromText = prevRev.Body
+			toText = latestBody
+		}
+		view.ViewMode = "diff"
+		view.DiffFromLabel = fromLabel
+		view.DiffToLabel = toLabel
+		view.DiffText = unifiedDiff(fromLabel, toLabel, fromText, toText)
+		view.HlLang = "diff"
+	} else if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing {
+		fn := paste.Filename.String
+		ct := paste.ContentType.String
+		if isMarkdownPaste(fn, ct) {
+			view.IsMarkdown = true
+			view.HlLang = "markdown"
+			if q.Get("view") == "source" {
+				view.ViewMode = "source"
+			} else {
+				view.ViewMode = "rendered"
+				view.MarkdownHTML = renderMarkdown(paste.FileContent.String)
+				// Defense-in-depth alongside bluemonday stripping: block any remote image loads.
+				w.Header().Set("Content-Security-Policy", "img-src 'self' data:")
+			}
+		} else if u, suffix, ok := extractLeadingURL(paste.FileContent.String); ok {
 			view.IsURL = true
 			view.URLContent = u
 			view.URLSuffix = suffix
 		}
 	}
-	if user := s.resolveUser(r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {
-		view.IsOwner = true
-		view.SharedWith, _ = s.store.ListShares(id)
-	}
+
+	view.EditOnLoad = view.IsOwner && view.IsEditable && view.ViewingRev == 0 && truthy(q.Get("edit"))
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "paste.html", view)
@@ -889,6 +1300,7 @@ func extractLeadingURL(s string) (url, suffix string, ok bool) {
 type adminPasteRow struct {
 	store.PasteRow
 	DetectedURL string
+	IsEditable  bool
 }
 
 func enrichAdminRows(pastes []store.PasteRow) []adminPasteRow {
@@ -897,6 +1309,7 @@ func enrichAdminRows(pastes []store.PasteRow) []adminPasteRow {
 		rows[i] = adminPasteRow{
 			PasteRow:    p,
 			DetectedURL: detectPasteRowURL(p),
+			IsEditable:  isPasteRowEditable(p),
 		}
 	}
 	return rows
@@ -1529,7 +1942,10 @@ func resolveContentType(ct, filename, filePath string) string {
 	if ct != "" && ct != "application/octet-stream" {
 		return ct
 	}
-	if ext := filepath.Ext(filename); ext != "" {
+	if ext := strings.ToLower(filepath.Ext(filename)); ext != "" {
+		if ext == ".md" || ext == ".markdown" {
+			return "text/markdown; charset=utf-8"
+		}
 		if guessed := mime.TypeByExtension(ext); guessed != "" && guessed != "application/octet-stream" {
 			return guessed
 		}
@@ -1812,6 +2228,8 @@ func detectHlLang(filename, contentType string) string {
 		return "ini"
 	case "text/x-diff":
 		return "diff"
+	case "text/markdown":
+		return "markdown"
 	}
 	if strings.HasPrefix(ct, "text/x-") {
 		sub := strings.TrimPrefix(ct, "text/x-")
@@ -1949,4 +2367,191 @@ func newID() string {
 	b := make([]byte, 6)
 	rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// ---- Edit & text paste helpers ---------------------------------------------
+
+func postFormField(r *http.Request, key string) (string, bool) {
+	if r.MultipartForm != nil {
+		if vals, ok := r.MultipartForm.Value[key]; ok {
+			if len(vals) > 0 {
+				return vals[0], true
+			}
+			return "", true
+		}
+	}
+	if r.PostForm != nil {
+		if vals, ok := r.PostForm[key]; ok {
+			if len(vals) > 0 {
+				return vals[0], true
+			}
+			return "", true
+		}
+	}
+	return "", false
+}
+
+func postFormHas(r *http.Request, key string) bool {
+	_, ok := postFormField(r, key)
+	return ok
+}
+
+func sanitizeFilename(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	s = filepath.Base(s)
+	if s == "" || s == "." || s == ".." || s == "/" {
+		return ""
+	}
+	return s
+}
+
+func isEditableText(p *store.Paste) bool {
+	if p.FilePath.Valid {
+		ct := ""
+		if p.ContentType.Valid {
+			ct = p.ContentType.String
+		}
+		if isImageContent(ct) || isZipFile(p.ContentType, p.Filename) {
+			return false
+		}
+		if isTextContent(p.ContentType) {
+			return true
+		}
+		if p.Filename.Valid && (isTextExtension(p.Filename.String) || detectHlLang(p.Filename.String, ct) != "") {
+			return true
+		}
+		return false
+	}
+	if p.Body.Valid {
+		return isPrintableText(p.Body.String)
+	}
+	return false
+}
+
+func isPasteRowEditable(p store.PasteRow) bool {
+	if p.FilePath.Valid {
+		ct := ""
+		if p.ContentType.Valid {
+			ct = p.ContentType.String
+		}
+		if isImageContent(ct) || isZipFile(p.ContentType, p.Filename) {
+			return false
+		}
+		if isTextContent(p.ContentType) {
+			return true
+		}
+		if p.Filename.Valid && (isTextExtension(p.Filename.String) || detectHlLang(p.Filename.String, ct) != "") {
+			return true
+		}
+		return false
+	}
+	if p.Body.Valid {
+		return isPrintableText(p.Body.String)
+	}
+	return false
+}
+
+func isAllowedTextEditFilename(filename string) bool {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == "" {
+		return true
+	}
+	if ext == ".md" || ext == ".markdown" || isTextExtension(filename) || detectHlLang(filename, "") != "" {
+		return true
+	}
+	if guessed := mime.TypeByExtension(ext); guessed != "" {
+		if isImageContent(guessed) || isZipFile(sql.NullString{String: guessed, Valid: true}, sql.NullString{String: filename, Valid: true}) {
+			return false
+		}
+		return isTextContent(sql.NullString{String: guessed, Valid: true})
+	}
+	// Reject clearly binary extensions not in system mime database.
+	binaryExts := map[string]bool{
+		".bin": true, ".exe": true, ".dll": true, ".so": true, ".dylib": true,
+		".pdf": true, ".zip": true, ".tar": true, ".gz": true, ".tgz": true,
+		".bz2": true, ".xz": true, ".7z": true, ".rar": true,
+		".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+		".bmp": true, ".ico": true, ".tif": true, ".tiff": true, ".avif": true,
+		".mp3": true, ".mp4": true, ".mov": true, ".avi": true, ".mkv": true,
+		".wav": true, ".flac": true, ".ogg": true, ".webm": true,
+		".wasm": true, ".class": true, ".jar": true, ".o": true, ".a": true,
+		".db": true, ".sqlite": true, ".sqlite3": true,
+	}
+	return !binaryExts[ext]
+}
+
+func resolveEditedContentType(filename, fallbackCT string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == ".md" || ext == ".markdown" {
+		return "text/markdown; charset=utf-8"
+	}
+	if ext == ".txt" {
+		return "text/plain; charset=utf-8"
+	}
+	if ext != "" {
+		if guessed := mime.TypeByExtension(ext); guessed != "" && guessed != "application/octet-stream" {
+			if isTextContent(sql.NullString{String: guessed, Valid: true}) {
+				if strings.HasPrefix(strings.ToLower(guessed), "text/") && !strings.Contains(guessed, "charset=") {
+					return guessed + "; charset=utf-8"
+				}
+				return guessed
+			}
+		}
+	}
+	if isTextExtension(filename) || detectHlLang(filename, "") != "" {
+		return "text/plain; charset=utf-8"
+	}
+	if fallbackCT != "" && isTextContent(sql.NullString{String: fallbackCT, Valid: true}) {
+		return fallbackCT
+	}
+	return "text/plain; charset=utf-8"
+}
+
+func readPasteText(p *store.Paste) (string, error) {
+	if p.FilePath.Valid {
+		data, err := os.ReadFile(p.FilePath.String)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+	}
+	return p.Body.String, nil
+}
+
+func writeFileAtomic(dest string, data []byte) error {
+	dir := filepath.Dir(dest)
+	tmp, err := os.CreateTemp(dir, ".pbin-edit-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		tmp.Close()
+		os.Remove(tmpPath)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(0644); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }

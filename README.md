@@ -8,7 +8,7 @@ pbin stores everything on disk — text pastes become `.txt` files, binary input
 
 Pastes are private by default. Visibility is per-paste and can be toggled by the owner or an admin. Pastes can also be shared with specific users (read access without making them public).
 
-Content is rendered inline when possible. Text and code files display in `<pre>`. Binary files show as an xxd-style hex dump (capped at 64 KB) with a download button. Expired pastes are visually dimmed in the admin list and purged automatically by a background reaper (hourly).
+Content is rendered inline when possible. Markdown files (`.md`, `.markdown`, `text/markdown`) are rendered server-side to sanitized HTML with a Rendered/Source toggle and external images stripped. Other text and code files display in `<pre>` with syntax highlighting. Binary files show as an xxd-style hex dump (capped at 64 KB) with a download button. Text-based pastes can be edited in-place by their owner or an admin (body, title, and filename/extension), with owner/admin-only revision history, unified diffs, and restore. Expired pastes are visually dimmed in the admin list and purged automatically by a background reaper (hourly).
 
 ## Architecture
 
@@ -97,11 +97,36 @@ Create a paste. Accepts `multipart/form-data`.
 |---|---|---|
 | `body` | string | Text content |
 | `file` | file | File upload (takes priority over `body`) |
+| `filename` | string | Optional filename for `body` uploads (e.g. `notes.md`) |
 | `title` | string | Optional |
 | `public` | bool | Default: `false` |
 | `ttl_days` | int | Optional expiry in days |
 
 Response: `{"id": "abc12345", "url": "https://example.com/p/abc12345"}`
+
+### PUT /api/paste/:id
+
+Edit a text-based paste in place (owner or admin only). Archives the previous version in `paste_revisions` when anything changes. Accepts `multipart/form-data` or `application/x-www-form-urlencoded`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `body` | string | Updated text content (must be printable text, within `max_file_size`) |
+| `title` | string | Optional updated title |
+| `filename` | string | Optional updated filename/extension (e.g. `notes.md`; must be text-based) |
+
+Response: `{"ok": true, "id": "abc12345", "changed": true, "rev": 2, "url": "..."}`
+
+### GET /api/paste/:id/revisions
+
+List archived revisions for a paste (owner or admin only).
+
+### GET /api/paste/:id/revisions/:rev
+
+Fetch a specific archived revision including its body (owner or admin only).
+
+### POST /api/paste/:id/restore/:rev
+
+Restore an archived revision as the current content (owner or admin only). Saves the pre-restore state as a new revision.
 
 ### DELETE /api/paste/:id
 
@@ -149,11 +174,18 @@ EOF
 
 # Upload
 echo "hello" | pbin                    # paste stdin
+echo "# hi" | pbin -f notes.md         # paste stdin as Markdown
 pbin file.txt                          # paste a file
 pbin -t "title" -p file.txt            # titled, public
 pbin -x 7 file.txt                     # expires in 7 days
 pbin --id-only file.txt                # print only the paste ID
 git diff | pbin -t "current diff"
+
+# Edit (text pastes)
+pbin edit abc12345                     # open in $VISUAL / $EDITOR
+pbin edit abc12345 updated.md          # replace content from file
+echo "new" | pbin edit abc12345        # replace content from stdin
+pbin edit abc12345 -t "New" -f doc.md  # update title and/or filename
 
 # Delete
 pbin -d abc12345
@@ -164,7 +196,7 @@ pbin share abc12345 -a bob             # grant bob access
 pbin share abc12345 -r bob             # revoke bob's access
 ```
 
-If only `PBIN_INBOX_TOKEN` is set (no `PBIN_TOKEN`), the CLI operates in inbox-only mode: uploads work as normal but are always private, and delete/share/`--public` are unavailable. Useful for machines that should only be able to drop files, not manage them.
+If only `PBIN_INBOX_TOKEN` is set (no `PBIN_TOKEN`), the CLI operates in inbox-only mode: uploads work as normal but are always private, and delete/edit/share/`--public` are unavailable. Useful for machines that should only be able to drop files, not manage them.
 
 ---
 
@@ -172,12 +204,14 @@ If only `PBIN_INBOX_TOKEN` is set (no `PBIN_TOKEN`), the CLI operates in inbox-o
 
 | URL | Notes |
 |---|---|
-| `/p/:id` | Rendered view. Private pastes require session or API token. |
+| `/p/:id` | Rendered view (Markdown rendered server-side with `?view=source` toggle). Private pastes require session or API token. |
+| `/p/:id?rev=N` | View archived revision `N` (owner or admin only). |
+| `/p/:id?diff=1` | View unified diff against previous revision (owner or admin only; combine with `rev=N` or `diff=latest`). |
 | `/p/:id/raw` | Inline when possible, download for binary. See security section. |
 | `/p/:id/download` | Forced download (`Content-Disposition: attachment`). |
 | `/p/:id/qr` | QR code PNG (256px) encoding the paste URL. `?for=view\|raw\|download` selects target. Same access rules as viewing. |
 
-Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index. A QR button opens a modal with tabs for view / raw / download.
+Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index. Text-based pastes also offer an inline **edit** button and (once edited) an owner/admin-only **history** panel with revision viewing, unified diffs, and non-destructive restore. A QR button opens a modal with tabs for view / raw / download.
 
 ---
 
@@ -187,6 +221,8 @@ All `/p/:id/raw` responses include:
 
 - `Content-Security-Policy: sandbox; default-src 'none'; img-src data:` — document is isolated from the main origin; scripts cannot execute; no outbound network requests (prevents IP leakage via remote images); inline data-URI images are allowed
 - `X-Content-Type-Options: nosniff` — browser cannot promote content type via sniffing
+
+Rendered Markdown on `/p/:id` is converted server-side with `goldmark` (raw HTML disabled) and sanitized with a strict `bluemonday` policy that strips `<img>`, `<script>`, `<style>`, `<iframe>`, and non-`http`/`https`/`mailto` link schemes, paired with `Content-Security-Policy: img-src 'self' data:` so remote images cannot leak viewer IPs.
 
 Disposition and content-type normalisation on `/raw`:
 - `text/*`, `image/*`, PDF, JSON, XML → served with original type, `inline`
@@ -271,17 +307,21 @@ End-to-end tests live in `tests/` and run against a real server with a temp SQLi
 go test ./tests/... -v
 ```
 
-The suite covers: auth, paste creation and access control, raw/download/QR endpoints, inbox, sharing, delete, token management, user management, admin index, expiry, the background reaper, content-type detection, and security header invariants. ~55 tests, no mocks.
+The suite covers: auth, paste creation and access control, raw/download/QR endpoints, inbox, sharing, delete, token management, user management, admin index, expiry, the background reaper, content-type detection, security header invariants, Markdown rendering & sanitization, text paste editing, and owner/admin-only revision history/diffs/restore.
 
 ---
 
 ## Database schema
 
 ```sql
-pastes       -- id, owner, title, body (legacy), filename, content_type,
-             --   file_path, file_size, public, expires_at, created_at
-paste_shares -- paste_id → pastes(id) ON DELETE CASCADE, username
-tokens       -- id, owner, token, kind (api|inbox), label, expires_at, created_at
+pastes          -- id, owner, title, body (legacy), filename, content_type,
+                --   file_path, file_size, public, expires_at, created_at,
+                --   updated_at, updated_by, source_token_id
+paste_shares    -- paste_id → pastes(id) ON DELETE CASCADE, username
+paste_revisions -- id, paste_id → pastes(id) ON DELETE CASCADE, rev, title,
+                --   filename, content_type, body, edited_by, created_at
+tokens          -- id, owner, token, kind (api|inbox), label, expires_at, created_at
+users           -- username, password_hash, admin, created_at
 ```
 
 Migration runs automatically on startup via `CREATE TABLE IF NOT EXISTS`. No separate migration tool.

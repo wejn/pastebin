@@ -60,7 +60,7 @@ tr.selected td{background:color-mix(in srgb,var(--accent) 6%,var(--surface))}
 .toggle.public{color:var(--accent);border-color:var(--accent)}
 .del-btn{background:none;border:1px solid transparent;color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:3px 8px;border-radius:3px}
 .del-btn:hover{border-color:#f06060;color:#f06060}
-.extend-btn{background:none;border:1px solid var(--border);color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:3px 6px;border-radius:3px}
+.extend-btn{background:none;border:1px solid var(--border);color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;padding:3px 6px;border-radius:3px;text-decoration:none;display:inline-flex;align-items:center}
 .extend-btn:hover{border-color:var(--accent);color:var(--accent)}
 .days-input{background:var(--bg);border:1px solid var(--border);border-radius:3px;color:var(--text);font-family:var(--mono);font-size:11px;padding:2px 4px;width:44px;text-align:center}
 .days-input:focus{outline:none;border-color:var(--accent)}
@@ -225,6 +225,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
     <textarea id="uptext" placeholder="paste text here..."></textarea>
     <div class="upload-row">
       <input type="text" id="uptitle" placeholder="title (optional)">
+      <input type="text" id="upfilename" placeholder="filename (e.g. notes.md)">
       <input type="file" id="upfile">
       <label><input type="checkbox" id="uppublic"> public</label>
       <button class="upload-btn" onclick="doUpload()" title="upload"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.39 18.39A5 5 0 0018 9h-1.26A8 8 0 103 16.3"/></svg> upload</button>
@@ -339,6 +340,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
       <td>
         {{if $canManage}}
         <div style="display:flex;gap:4px;align-items:center">
+          {{if .IsEditable}}<a class="extend-btn" href="/p/{{.ID}}?edit=1" title="edit"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></a>{{end}}
           <form method="POST" action="/admin/paste/{{.ID}}/extend" style="display:flex;gap:4px;align-items:center">
             <input type="number" name="days" value="7" min="1" max="3650" class="days-input" title="extend by N days">
             <button type="submit" class="extend-btn" title="{{if .ExpiresAt.Valid}}extend expiry{{else}}set expiry{{end}}"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v6l3 3"/><path d="M16.5 17.5L19 15l2.5 2.5"/><path d="M19 15v6"/><circle cx="12" cy="12" r="10"/></svg></button>
@@ -412,6 +414,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
         <button class="dot-btn" onclick="toggleDotMenu('dm-{{.ID}}',event)" title="more actions"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
         <div class="dot-menu" id="dm-{{.ID}}">
           {{if .DetectedURL}}<a href="{{.DetectedURL}}" target="_blank" rel="noopener noreferrer" title="{{.DetectedURL}}">url</a>{{else}}<a href="/p/{{.ID}}/raw">raw</a>{{end}}
+          {{if .IsEditable}}<a href="/p/{{.ID}}?edit=1"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</a>{{end}}
           <hr class="dot-menu-sep">
           <a href="/admin/paste/{{.ID}}/share" class="dot-menu-item"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg> manage sharing{{if gt .ShareCount 0}} ({{.ShareCount}}){{end}}</a>
           <hr class="dot-menu-sep">
@@ -463,6 +466,7 @@ async function doUpload(file, textOverride) {
   status.textContent = 'uploading...';
   const fd = new FormData();
   const title = document.getElementById('uptitle').value.trim();
+  const filename = document.getElementById('upfilename').value.trim();
   const pub = document.getElementById('uppublic').checked;
   if (title) fd.append('title', title);
   if (pub) fd.append('public', 'true');
@@ -471,6 +475,7 @@ async function doUpload(file, textOverride) {
   } else {
     const text = textOverride !== undefined ? textOverride : document.getElementById('uptext').value;
     if (!text) { status.textContent = 'nothing to upload'; return; }
+    if (filename) fd.append('filename', filename);
     fd.append('body', text);
   }
   const headers = {};
@@ -482,6 +487,7 @@ async function doUpload(file, textOverride) {
     document.getElementById('uptext').value = '';
     document.getElementById('upfile').value = '';
     document.getElementById('uptitle').value = '';
+    document.getElementById('upfilename').value = '';
     setTimeout(() => location.reload(), 1200);
   } else {
     status.textContent = 'error: ' + (data.error || r.status);

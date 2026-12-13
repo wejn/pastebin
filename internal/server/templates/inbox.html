@@ -56,6 +56,7 @@ input[type=file]{font-size:12px;color:var(--muted);flex:1}
   <textarea id="body" placeholder="...or type / paste text here"></textarea>
   <div class="row">
     <input type="text" id="title" placeholder="title (optional)">
+    <input type="text" id="filename" placeholder="filename (optional, e.g. notes.md)">
     <input type="file" id="file">
     <button class="submit-btn" id="submitbtn" onclick="doUpload()">send</button>
   </div>
@@ -74,6 +75,7 @@ async function doUpload(fileOverride) {
   const fd = new FormData();
   const title = document.getElementById('title').value.trim();
   if (title) fd.append('title', title);
+  const filename = document.getElementById('filename').value.trim();
 
   const file = fileOverride || document.getElementById('file').files[0];
   if (file) {
@@ -85,6 +87,7 @@ async function doUpload(fileOverride) {
       btn.disabled = false;
       return;
     }
+    if (filename) fd.append('filename', filename);
     fd.append('body', text);
   }
 
@@ -97,6 +100,7 @@ async function doUpload(fileOverride) {
     document.getElementById('body').value = '';
     document.getElementById('file').value = '';
     document.getElementById('title').value = '';
+    document.getElementById('filename').value = '';
   } else {
     status.className = 'status err';
     status.textContent = 'error: ' + (data.error || r.status);

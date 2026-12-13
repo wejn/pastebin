@@ -9,12 +9,15 @@ import (
 )
 
 func Open(path string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-64000&_temp_store=MEMORY", path)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-64000)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(1)", path)
 	d, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	d.SetMaxOpenConns(1) // SQLite write concurrency
+	if _, err := d.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		return nil, err
+	}
 	if err := migrate(d); err != nil {
 		return nil, err
 	}
@@ -48,6 +51,20 @@ func migrate(d *sql.DB) error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_shares_username ON paste_shares (username);
 
+		CREATE TABLE IF NOT EXISTS paste_revisions (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			paste_id     TEXT NOT NULL REFERENCES pastes(id) ON DELETE CASCADE,
+			rev          INTEGER NOT NULL,
+			title        TEXT,
+			filename     TEXT,
+			content_type TEXT,
+			body         TEXT NOT NULL,
+			edited_by    TEXT NOT NULL,
+			created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+			UNIQUE(paste_id, rev)
+		);
+		CREATE INDEX IF NOT EXISTS idx_revisions_paste ON paste_revisions (paste_id, rev);
+
 		CREATE TABLE IF NOT EXISTS tokens (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
 			owner      TEXT NOT NULL,
@@ -74,6 +91,8 @@ func migrate(d *sql.DB) error {
 	// Additive migrations — safe to run repeatedly (ALTER TABLE ignores duplicate column error).
 	for _, stmt := range []string{
 		`ALTER TABLE pastes ADD COLUMN source_token_id INTEGER REFERENCES tokens(id) ON DELETE SET NULL`,
+		`ALTER TABLE pastes ADD COLUMN updated_at TEXT`,
+		`ALTER TABLE pastes ADD COLUMN updated_by TEXT`,
 	} {
 		if _, err := d.Exec(stmt); err != nil {
 			if !isDuplicateColumn(err) {

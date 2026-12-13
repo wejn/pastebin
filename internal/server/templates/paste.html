@@ -13,7 +13,7 @@ header{padding:14px 24px;border-bottom:1px solid var(--border);display:flex;alig
 .logo{font-family:var(--mono);font-size:14px;color:var(--accent);text-decoration:none}
 .logo:hover{opacity:.8}
 .header-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.meta{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 0}
+.meta{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 0;align-items:center}
 .meta span+span::before{content:" · "}
 button.theme-toggle{background:none;border:none;cursor:pointer;font-size:14px;color:var(--muted);padding:0}
 button.theme-toggle:hover{color:var(--text)}
@@ -22,23 +22,23 @@ a.back-link:hover{color:var(--text)}
 main{max-width:900px;margin:0 auto;padding:24px 16px}
 @media(max-width:640px){header{padding:12px 16px}}
 h1{font-size:15px;font-weight:500;color:var(--muted);margin-bottom:20px;font-family:var(--mono)}
-.actions{margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap}
-a.btn{display:inline-flex;padding:5px 12px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:var(--mono);color:var(--muted);text-decoration:none}
+.actions{margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+a.btn{display:inline-flex;align-items:center;padding:5px 12px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:var(--mono);color:var(--muted);text-decoration:none}
 a.btn:hover{color:var(--text);border-color:#888}
 button.delete-btn{background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);font-size:12px;padding:5px 10px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
 form.delete-form{margin-left:auto}
 button.delete-btn:hover{color:#e55;border-color:#e55}
 pre{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word}
-.file-meta{display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:6px;margin-bottom:16px;font-size:12px;color:var(--muted);font-family:var(--mono)}
+.file-meta{display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:6px;margin-bottom:16px;font-size:12px;color:var(--muted);font-family:var(--mono);flex-wrap:wrap}
 .file-meta .file-icon{font-size:18px}
 .file-meta .file-name{color:var(--text)}
 footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted);font-family:var(--mono)}
-.badge{display:inline-block;font-size:10px;font-family:var(--mono);padding:2px 7px;border-radius:3px;border:1px solid;text-decoration:none;cursor:pointer}
+.badge{display:inline-block;font-size:10px;font-family:var(--mono);padding:2px 7px;border-radius:3px;border:1px solid;text-decoration:none;cursor:pointer;margin-left:6px}
 .badge.public{color:var(--accent);border-color:var(--accent)}
 .badge.private{color:var(--muted);border-color:var(--border)}
 .badge.shared{color:#4a90d9;border-color:#4a90d9}
-.badge.via-api{color:var(--accent);border-color:var(--accent);opacity:.7}
-.badge.via-inbox{color:#4a90d9;border-color:#4a90d9;opacity:.7}
+.badge.via-api{color:var(--accent);border-color:var(--accent);opacity:.7;cursor:default}
+.badge.via-inbox{color:#4a90d9;border-color:#4a90d9;opacity:.7;cursor:default}
 /* QR modal */
 .qr-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:200;align-items:center;justify-content:center}
 .qr-overlay.open{display:flex}
@@ -53,23 +53,85 @@ footer{padding:32px 24px 16px;text-align:center;font-size:11px;color:var(--muted
 .qr-close:hover{color:var(--text)}
 button.qr-btn{background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);font-size:12px;padding:5px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
 button.qr-btn:hover{color:var(--text);border-color:#888}
+button.qr-btn.active{border-color:var(--accent);color:var(--accent)}
 /* image metadata */
-.img-meta{border-collapse:collapse;font-family:var(--mono);font-size:13px;background:var(--surface);border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.img-meta{border-collapse:collapse;font-family:var(--mono);font-size:13px;background:var(--surface);border:1px solid var(--border);border-radius:6px;overflow:hidden;margin-bottom:16px}
 .img-meta td{padding:8px 16px;border-bottom:1px solid var(--border)}
 .img-meta tr:last-child td{border-bottom:none}
 .img-meta td:first-child{color:var(--muted);width:120px}
-/* syntax highlight toolbar */
-.hl-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+/* syntax highlight & markdown toolbar */
+.hl-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
 .hl-toolbar select{background:var(--surface);color:var(--muted);border:1px solid var(--border);border-radius:4px;font-family:var(--mono);font-size:11px;padding:3px 6px;cursor:pointer}
 .hl-toolbar select:hover{border-color:#888;color:var(--text)}
+.mode-tabs{display:inline-flex;border:1px solid var(--border);border-radius:4px;overflow:hidden}
+a.mode-tab{padding:3px 10px;font-family:var(--mono);font-size:11px;color:var(--muted);text-decoration:none;background:var(--surface)}
+a.mode-tab+a.mode-tab{border-left:1px solid var(--border)}
+a.mode-tab:hover{color:var(--text)}
+a.mode-tab.active{color:var(--accent);background:var(--bg)}
 /* override hljs background to match app surface */
 #hl-pre{padding:0}
 #hl-pre .hljs{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;font-family:var(--mono);font-size:13px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-word;display:block}
 #hl-pre code:not(.hljs){display:block;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;font-family:var(--mono);font-size:13px;line-height:1.7;overflow-x:auto;white-space:pre-wrap;word-break:break-word;color:var(--text)}
 pre a{color:var(--accent);text-decoration:none}
 pre a:hover{text-decoration:underline}
+/* rendered markdown */
+.md-body{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:24px 28px;font-size:15px;line-height:1.7;color:var(--text);word-break:break-word}
+@media(max-width:640px){.md-body{padding:16px 18px}}
+.md-body>*:first-child{margin-top:0}
+.md-body>*:last-child{margin-bottom:0}
+.md-body h1,.md-body h2,.md-body h3,.md-body h4,.md-body h5,.md-body h6{font-family:system-ui,sans-serif;color:var(--text);font-weight:600;line-height:1.3;margin:1.4em 0 .6em}
+.md-body h1{font-size:1.7em;padding-bottom:.3em;border-bottom:1px solid var(--border)}
+.md-body h2{font-size:1.35em;padding-bottom:.25em;border-bottom:1px solid var(--border)}
+.md-body h3{font-size:1.15em}
+.md-body h4{font-size:1em}
+.md-body p{margin:.8em 0}
+.md-body a{color:var(--accent);text-decoration:none}
+.md-body a:hover{text-decoration:underline}
+.md-body ul,.md-body ol{margin:.8em 0;padding-left:1.7em}
+.md-body li{margin:.25em 0}
+.md-body li>input[type=checkbox]{margin-right:.45em;vertical-align:middle;accent-color:var(--accent)}
+.md-body blockquote{margin:1em 0;padding:.4em 1em;border-left:3px solid var(--accent);color:var(--muted);background:var(--bg);border-radius:0 4px 4px 0}
+.md-body code{font-family:var(--mono);font-size:.87em;background:var(--bg);border:1px solid var(--border);border-radius:3px;padding:1px 5px}
+.md-body pre{background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:14px 16px;margin:1em 0;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.6;white-space:pre}
+.md-body pre code{background:none;border:none;padding:0;font-size:inherit}
+.md-body pre code.hljs{background:transparent;padding:0}
+.md-body table{width:100%;border-collapse:collapse;margin:1em 0;font-size:13px;display:block;overflow-x:auto}
+.md-body th,.md-body td{border:1px solid var(--border);padding:7px 12px;text-align:left}
+.md-body th{background:var(--bg);font-weight:600}
+.md-body hr{border:none;border-top:1px solid var(--border);margin:1.5em 0}
+.md-body kbd{font-family:var(--mono);font-size:.82em;padding:1px 5px;border:1px solid var(--border);border-radius:3px;background:var(--bg)}
+/* inline editor */
+.edit-panel{display:none;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:16px;margin-bottom:16px;flex-direction:column;gap:10px}
+.edit-panel.open{display:flex}
+.edit-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.edit-panel input[type=text]{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:12px;padding:7px 10px;flex:1;min-width:160px}
+.edit-panel input[type=text]:focus,.edit-panel textarea:focus{outline:none;border-color:var(--accent)}
+.edit-panel textarea{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:13px;line-height:1.6;padding:12px;min-height:320px;width:100%;resize:vertical}
+.edit-save-btn{background:var(--accent);color:#0f0f0f;border:none;border-radius:4px;padding:6px 16px;font-family:var(--mono);font-size:12px;font-weight:600;cursor:pointer}
+.edit-save-btn:disabled{opacity:.5;cursor:default}
+.edit-cancel-btn{background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);padding:5px 12px;font-family:var(--mono);font-size:12px;cursor:pointer}
+.edit-cancel-btn:hover{color:var(--text);border-color:#888}
+.edit-status{font-size:11px;font-family:var(--mono);color:var(--muted)}
+.edit-status.err{color:#f06060}
+.edit-hint{font-size:11px;font-family:var(--mono);color:var(--muted);margin-left:auto}
+/* revision history & banners */
+.rev-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;background:var(--surface);border:1px solid var(--accent);border-radius:6px;margin-bottom:14px;font-family:var(--mono);font-size:12px}
+.rev-banner-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.history-panel{display:none;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:12px 14px;margin-bottom:16px;font-family:var(--mono);font-size:12px}
+.history-panel.open{display:block}
+.history-title{color:var(--muted);font-size:11px;margin-bottom:8px;text-transform:uppercase;letter-spacing:.04em}
+.history-list{list-style:none;display:flex;flex-direction:column;gap:6px}
+.history-item{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg)}
+.history-item.current{border-color:var(--accent)}
+.history-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:11px}
+.history-rev{color:var(--text);font-weight:600}
+.history-actions{display:flex;gap:6px;align-items:center}
+a.rev-link,button.rev-link{background:none;border:1px solid var(--border);border-radius:3px;color:var(--muted);font-family:var(--mono);font-size:11px;padding:2px 8px;text-decoration:none;cursor:pointer}
+a.rev-link:hover,button.rev-link:hover{color:var(--text);border-color:#888}
+button.rev-link.restore:hover{color:var(--accent);border-color:var(--accent)}
+.diff-empty{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;font-family:var(--mono);font-size:12px;color:var(--muted)}
 </style>
-{{if .HlLang}}<link id="hljs-theme" rel="stylesheet" href="/static/hljs-dark.min.css"><script src="/static/highlight.min.js"></script>{{end}}
+{{if or (ne .HlLang "") .IsMarkdown}}<link id="hljs-theme" rel="stylesheet" href="/static/hljs-dark.min.css"><script src="/static/highlight.min.js"></script>{{end}}
 <script>
 (function(){
   var c = document.cookie.match(/pbin_theme=([^;]+)/);
@@ -96,6 +158,7 @@ pre a:hover{text-decoration:underline}
     <span class="meta">
       <span>{{.ID}}</span>
       <span>{{fmtTime .CreatedAt}} UTC</span>
+      {{if .UpdatedAt.Valid}}<span>edited {{.UpdatedAt.String | fmtTime}} UTC</span>{{end}}
       {{if .ExpiresAt.Valid}}<span>expires {{.ExpiresAt.String | fmtTime}}</span>{{end}}
       {{if .IsOwner}}
         {{if .Public}}<a id="pub-badge" class="badge public" href="#" onclick="togglePublic('{{.ID}}',false);return false" title="make private"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></a>{{else}}<a id="pub-badge" class="badge private" href="#" onclick="togglePublic('{{.ID}}',true);return false" title="make public"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></a>{{end}}
@@ -124,6 +187,8 @@ pre a:hover{text-decoration:underline}
     <a class="btn" href="/p/{{.ID}}/raw" title="view raw"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>&nbsp;view raw</a>
     <a class="btn" href="/p/{{.ID}}/download" title="download"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0018 9h-1.26A8 8 0 103 16.29"/></svg>&nbsp;download</a>
     <button class="qr-btn" onclick="openQR()" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
+    {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}<button class="qr-btn" id="edit-toggle-btn" onclick="toggleEditor()" title="edit paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</button>{{end}}
+    {{if and .IsOwner (gt .RevisionCount 0)}}<button class="qr-btn{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} active{{end}}" id="history-toggle-btn" onclick="toggleHistory()" title="revision history"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> history (v{{.CurrentRev}})</button>{{end}}
     {{if .IsOwner}}<form class="delete-form" method="post" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('Delete this paste?')"><button class="delete-btn" type="submit" title="delete paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg></button></form>{{end}}
   </div>
   {{else if .Body.Valid}}
@@ -135,10 +200,83 @@ pre a:hover{text-decoration:underline}
     <a class="btn" href="/p/{{.ID}}/raw" title="view raw"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>&nbsp;raw</a>
     {{end}}
     <button class="qr-btn" onclick="openQR()" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
+    {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}<button class="qr-btn" id="edit-toggle-btn" onclick="toggleEditor()" title="edit paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</button>{{end}}
+    {{if and .IsOwner (gt .RevisionCount 0)}}<button class="qr-btn{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} active{{end}}" id="history-toggle-btn" onclick="toggleHistory()" title="revision history"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> history (v{{.CurrentRev}})</button>{{end}}
     {{if .IsOwner}}<form class="delete-form" method="post" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('Delete this paste?')"><button class="delete-btn" type="submit" title="delete paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg></button></form>{{end}}
   </div>
   {{end}}
 
+  {{if and .IsOwner (gt .RevisionCount 0)}}
+  <div class="history-panel{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} open{{end}}" id="history-panel">
+    <div class="history-title">revision history (owner/admin only)</div>
+    <ul class="history-list">
+      <li class="history-item{{if eq .ViewingRev 0}} current{{end}}">
+        <span class="history-meta">
+          <span class="history-rev">v{{.CurrentRev}} (latest)</span>
+          {{if .UpdatedAt.Valid}}<span>{{fmtTime .UpdatedAt.String}} UTC</span>{{end}}
+          {{if .UpdatedBy.Valid}}<span>by {{.UpdatedBy.String}}</span>{{end}}
+        </span>
+        <span class="history-actions">
+          <a class="rev-link" href="/p/{{.ID}}">view</a>
+          <a class="rev-link" href="/p/{{.ID}}?diff=1">diff</a>
+        </span>
+      </li>
+      {{range .Revisions}}
+      <li class="history-item{{if eq $.ViewingRev .Rev}} current{{end}}">
+        <span class="history-meta">
+          <span class="history-rev">v{{.Rev}}</span>
+          <span>{{fmtTime .CreatedAt}} UTC</span>
+          <span>by {{.EditedBy}}</span>
+          {{if .Filename}}<span>{{.Filename}}</span>{{end}}
+          <span>{{.Size}}B</span>
+        </span>
+        <span class="history-actions">
+          <a class="rev-link" href="/p/{{$.ID}}?rev={{.Rev}}">view</a>
+          <a class="rev-link" href="/p/{{$.ID}}?rev={{.Rev}}&amp;diff=1">diff</a>
+          <button class="rev-link restore" onclick="restoreRev({{.Rev}})">restore</button>
+        </span>
+      </li>
+      {{end}}
+    </ul>
+  </div>
+  {{end}}
+
+  {{if gt .ViewingRev 0}}
+  <div class="rev-banner">
+    <span>viewing revision <strong>v{{.ViewingRev}}</strong> of v{{.CurrentRev}} · {{fmtTime .ViewingRevMeta.CreatedAt}} UTC by {{.ViewingRevMeta.EditedBy}}</span>
+    <span class="rev-banner-actions">
+      <a class="rev-link" href="/p/{{.ID}}">latest</a>
+      {{if gt .ViewingRev 1}}<a class="rev-link" href="/p/{{.ID}}?rev={{.ViewingRev}}&amp;diff=prev">diff vs v{{sub1 .ViewingRev}}</a>{{end}}
+      <a class="rev-link" href="/p/{{.ID}}?rev={{.ViewingRev}}&amp;diff=latest">diff vs latest</a>
+      <button class="rev-link restore" onclick="restoreRev({{.ViewingRev}})">restore v{{.ViewingRev}}</button>
+    </span>
+  </div>
+  {{else if eq .ViewMode "diff"}}
+  <div class="rev-banner">
+    <span>diff: <strong>{{.DiffFromLabel}}</strong> → <strong>{{.DiffToLabel}}</strong></span>
+    <span class="rev-banner-actions">
+      <a class="rev-link" href="/p/{{.ID}}">back to latest</a>
+    </span>
+  </div>
+  {{end}}
+
+  {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}
+  <div class="edit-panel" id="edit-panel">
+    <div class="edit-row">
+      <input type="text" id="edit-title" value="{{if .Title.Valid}}{{.Title.String}}{{end}}" placeholder="title (optional)">
+      <input type="text" id="edit-filename" value="{{if .Filename.Valid}}{{.Filename.String}}{{end}}" placeholder="filename (e.g. notes.md)">
+    </div>
+    <textarea id="edit-body" spellcheck="false">{{.RawEditText}}</textarea>
+    <div class="edit-row">
+      <button class="edit-save-btn" id="edit-save-btn" onclick="saveEdit()">save</button>
+      <button class="edit-cancel-btn" onclick="closeEditor()">cancel</button>
+      <span class="edit-status" id="edit-status"></span>
+      <span class="edit-hint">Ctrl/⌘+S to save</span>
+    </div>
+  </div>
+  {{end}}
+
+  <div id="paste-content">
   {{if .ImageMeta}}
   <table class="img-meta">
     <tr><td>dimensions</td><td>{{.ImageMeta.Width}} × {{.ImageMeta.Height}}</td></tr>
@@ -146,13 +284,31 @@ pre a:hover{text-decoration:underline}
     <tr><td>color</td><td>{{.ImageMeta.Color}}</td></tr>
   </table>
   {{end}}
-  {{if .FileContent.Valid}}
+  {{if eq .ViewMode "diff"}}
+    {{if .DiffText}}
+    <pre id="hl-pre"><code id="hl-code">{{.DiffText}}</code></pre>
+    {{else}}
+    <div class="diff-empty">No content differences between {{.DiffFromLabel}} and {{.DiffToLabel}} (metadata only).</div>
+    {{end}}
+  {{else if .FileContent.Valid}}
   {{if .IsHexDump}}
   <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">hex dump</div>
   <pre>{{.FileContent.String}}</pre>
   {{else if .IsZipListing}}
   <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">zip listing</div>
   <pre>{{.FileContent.String}}</pre>
+  {{else if .IsMarkdown}}
+  <div class="hl-toolbar">
+    <div class="mode-tabs">
+      <a class="mode-tab{{if eq .ViewMode "rendered"}} active{{end}}" href="/p/{{.ID}}{{if gt .ViewingRev 0}}?rev={{.ViewingRev}}{{end}}">rendered</a>
+      <a class="mode-tab{{if eq .ViewMode "source"}} active{{end}}" href="/p/{{.ID}}?{{if gt .ViewingRev 0}}rev={{.ViewingRev}}&amp;{{end}}view=source">source</a>
+    </div>
+  </div>
+    {{if eq .ViewMode "rendered"}}
+    <article class="md-body" id="md-body">{{.MarkdownHTML}}</article>
+    {{else}}
+    <pre id="hl-pre"><code id="hl-code">{{.FileContent.String}}</code></pre>
+    {{end}}
   {{else if .HlLang}}
   <div class="hl-toolbar">
     <select id="hl-lang-select" onchange="applyHL(this.value)">
@@ -203,6 +359,7 @@ pre a:hover{text-decoration:underline}
   <pre>{{.FileContent.String}}</pre>
   {{end}}
   {{end}}
+  </div>
 
 </main>
 <footer>pbin</footer>
@@ -216,11 +373,13 @@ function toggleTheme() {
   var t = document.getElementById('hljs-theme');
   if (t) t.href = isLight ? '/static/hljs-light.min.css' : '/static/hljs-dark.min.css';
 }
-{{if .HlLang}}
-var _rawCode = document.getElementById('hl-code').textContent;
+{{if or (ne .HlLang "") .IsMarkdown}}
+var _hlCodeEl = document.getElementById('hl-code');
+var _rawCode = _hlCodeEl ? _hlCodeEl.textContent : '';
 var _defaultLang = {{.HlLang | js}};
 function applyHL(lang) {
   var el = document.getElementById('hl-code');
+  if (!el) return;
   if (!lang) {
     el.removeAttribute('class');
     el.textContent = _rawCode;
@@ -237,12 +396,21 @@ function applyHL(lang) {
   el.innerHTML = result.value;
 }
 document.addEventListener('DOMContentLoaded', function() {
+  var mdBody = document.getElementById('md-body');
+  if (mdBody && window.hljs) {
+    mdBody.querySelectorAll('pre code').forEach(function(block) {
+      hljs.highlightElement(block);
+    });
+  }
   var sel = document.getElementById('hl-lang-select');
-  var lang = _defaultLang || 'auto';
-  // select the matching option, fallback to auto
-  var found = Array.from(sel.options).some(function(o) { return o.value === lang && (sel.value = o.value, true); });
-  if (!found) sel.value = 'auto';
-  applyHL(sel.value);
+  if (sel) {
+    var lang = _defaultLang || 'auto';
+    var found = Array.from(sel.options).some(function(o) { return o.value === lang && (sel.value = o.value, true); });
+    if (!found) sel.value = 'auto';
+    applyHL(sel.value);
+  } else if (_hlCodeEl && _defaultLang) {
+    applyHL(_defaultLang);
+  }
 });
 {{end}}
 async function togglePublic(id, pub) {
@@ -258,6 +426,7 @@ async function togglePublic(id, pub) {
   }
 }
 
+const _PASTE_ID = "{{.ID}}";
 const _QR_ID = "{{.ID}}";
 const _QR_HAS_FILE = {{if .FilePath.Valid}}true{{else}}false{{end}};
 let _qrFor = 'view';
@@ -280,7 +449,107 @@ function setQRTab(f) {
   document.getElementById('qr-img').src = '/p/' + _QR_ID + '/qr?for=' + f;
   document.getElementById('qr-url').textContent = urls[f];
 }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeQR(); });
+
+function toggleHistory() {
+  const panel = document.getElementById('history-panel');
+  const btn = document.getElementById('history-toggle-btn');
+  if (!panel) return;
+  const open = panel.classList.toggle('open');
+  if (btn) btn.classList.toggle('active', open);
+}
+
+function openEditor() {
+  const panel = document.getElementById('edit-panel');
+  const content = document.getElementById('paste-content');
+  const btn = document.getElementById('edit-toggle-btn');
+  if (!panel) return;
+  panel.classList.add('open');
+  if (content) content.style.display = 'none';
+  if (btn) btn.classList.add('active');
+  const ta = document.getElementById('edit-body');
+  if (ta) ta.focus();
+}
+
+function closeEditor() {
+  const panel = document.getElementById('edit-panel');
+  const content = document.getElementById('paste-content');
+  const btn = document.getElementById('edit-toggle-btn');
+  if (!panel) return;
+  panel.classList.remove('open');
+  if (content) content.style.display = '';
+  if (btn) btn.classList.remove('active');
+  const st = document.getElementById('edit-status');
+  if (st) { st.textContent = ''; st.className = 'edit-status'; }
+}
+
+function toggleEditor() {
+  const panel = document.getElementById('edit-panel');
+  if (!panel) return;
+  if (panel.classList.contains('open')) closeEditor();
+  else openEditor();
+}
+
+async function saveEdit() {
+  const btn = document.getElementById('edit-save-btn');
+  const status = document.getElementById('edit-status');
+  const title = document.getElementById('edit-title').value;
+  const filename = document.getElementById('edit-filename').value;
+  const body = document.getElementById('edit-body').value;
+  btn.disabled = true;
+  status.className = 'edit-status';
+  status.textContent = 'saving...';
+
+  const fd = new FormData();
+  fd.append('title', title);
+  fd.append('filename', filename);
+  fd.append('body', body);
+
+  try {
+    const r = await fetch('/api/paste/' + _PASTE_ID, {method: 'PUT', body: fd});
+    const data = await r.json();
+    if (r.ok) {
+      location.href = '/p/' + _PASTE_ID;
+    } else {
+      status.className = 'edit-status err';
+      status.textContent = 'error: ' + (data.error || r.status);
+      btn.disabled = false;
+    }
+  } catch (e) {
+    status.className = 'edit-status err';
+    status.textContent = 'error: ' + e.message;
+    btn.disabled = false;
+  }
+}
+
+async function restoreRev(rev) {
+  if (!confirm('Restore revision v' + rev + '? The current version will be saved in history.')) return;
+  const r = await fetch('/api/paste/' + _PASTE_ID + '/restore/' + rev, {method: 'POST'});
+  if (r.ok) {
+    location.href = '/p/' + _PASTE_ID;
+  } else {
+    let msg = r.status;
+    try { const d = await r.json(); if (d.error) msg = d.error; } catch {}
+    alert('Restore failed: ' + msg);
+  }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    closeQR();
+    const ep = document.getElementById('edit-panel');
+    if (ep && ep.classList.contains('open')) closeEditor();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    const ep = document.getElementById('edit-panel');
+    if (ep && ep.classList.contains('open')) {
+      e.preventDefault();
+      saveEdit();
+    }
+  }
+});
+{{if .EditOnLoad}}
+document.addEventListener('DOMContentLoaded', openEditor);
+{{end}}
 </script>
 
 <!-- QR modal -->
