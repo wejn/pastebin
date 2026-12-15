@@ -1143,3 +1143,38 @@ func TestAdminIndex_URLLinks(t *testing.T) {
 	})
 }
 
+func TestAdminIndex_CheckboxResetOnReload(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "paste for selection test"})
+
+	resp := h.get(aliceSession, "/admin")
+	defer resp.Body.Close()
+	h.assertStatus(resp, http.StatusOK)
+	body := readBody(resp)
+
+	// All bulk-selection checkboxes must set autocomplete="off" so browsers do
+	// not restore positional checked state onto shifted rows after delete+reload.
+	for _, want := range []string{
+		`<input type="checkbox" id="select-all" autocomplete="off"`,
+		`<input type="checkbox" class="row-cb" autocomplete="off"`,
+		`<input type="checkbox" class="card-cb" autocomplete="off"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected admin page to contain %q", want)
+		}
+	}
+
+	// Ensure the row for our paste exists and the page clears selection on
+	// DOMContentLoaded and pageshow instead of adopting restored checked states.
+	if !strings.Contains(body, `id="row-`+pr.ID+`"`) {
+		t.Fatalf("missing row for paste %s", pr.ID)
+	}
+	if !strings.Contains(body, `document.addEventListener('DOMContentLoaded', clearSelection);`) {
+		t.Error("expected DOMContentLoaded to call clearSelection")
+	}
+	if !strings.Contains(body, `window.addEventListener('pageshow', clearSelection);`) {
+		t.Error("expected pageshow to call clearSelection")
+	}
+}

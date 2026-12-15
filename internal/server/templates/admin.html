@@ -289,7 +289,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
   <!-- Desktop table -->
   <table class="desktop-table">
     <thead><tr>
-      <th class="col-cb"><input type="checkbox" id="select-all" onchange="toggleAll(this.checked)" title="select all"></th>
+      <th class="col-cb"><input type="checkbox" id="select-all" autocomplete="off" onchange="toggleAll(this.checked)" title="select all"></th>
       <th>id</th>
       <th>raw</th>
       <th>owner</th>
@@ -306,7 +306,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
         data-public="{{if .Public}}true{{else}}false{{end}}"
         data-manage="{{if $canManage}}true{{else}}false{{end}}"
         data-sharecount="{{.ShareCount}}">
-      <td class="col-cb"><input type="checkbox" class="row-cb" onchange="rowCheck(this)"></td>
+      <td class="col-cb"><input type="checkbox" class="row-cb" autocomplete="off" onchange="rowCheck(this)"></td>
       <td>
         <span style="display:inline-flex;align-items:center;gap:4px">
           <a class="id" href="/p/{{.ID}}">{{.ID}}</a>{{if .SourceTokenKind.Valid}}{{if eq .SourceTokenKind.String "inbox"}}<span class="src-dot inbox" title="via inbox{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{else}}<span class="src-dot api" title="via api{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}">●</span>{{end}}{{end}}
@@ -376,7 +376,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
        onpointerup="cardPointerUp(event)"
        onpointercancel="cardPointerUp(event)"
        onclick="cardClick(event,this)">
-    <div class="card-cb-wrap"><input type="checkbox" class="card-cb" onchange="cardCheck(this)" onclick="event.stopPropagation()"></div>
+    <div class="card-cb-wrap"><input type="checkbox" class="card-cb" autocomplete="off" onchange="cardCheck(this)" onclick="event.stopPropagation()"></div>
     <div class="card-top">
       <div class="card-id-wrap">
         <a class="card-id" href="/p/{{.ID}}">{{.ID}}</a>
@@ -582,6 +582,7 @@ function toggleAll(checked) {
   updateBulkBar();
 }
 function clearSelection() {
+  document.body.classList.remove('card-select-mode');
   document.querySelectorAll('.row-cb').forEach(cb => { cb.checked=false; cb.closest('tr').classList.remove('selected'); });
   document.querySelectorAll('.card-cb').forEach(cb => { cb.checked=false; cb.closest('.card').classList.remove('card-selected'); });
   const sa = document.getElementById('select-all');
@@ -610,11 +611,12 @@ async function bulkDelete() {
     const r = await fetch('/api/paste/'+id, {method:'DELETE', headers: API_TOKEN ? {'Authorization':'Bearer '+API_TOKEN} : {}});
     if (r.ok) {
       ok++;
-      // remove whichever element this row represents (tr or card)
-      row.remove();
-      // also remove the counterpart if both exist
-      document.getElementById('row-'+id)?.remove();
-      document.getElementById('card-'+id)?.remove();
+      // uncheck before removing so browsers don't snapshot checked state on detach
+      for (const el of new Set([row, document.getElementById('row-'+id), document.getElementById('card-'+id)])) {
+        if (!el) continue;
+        el.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+        el.remove();
+      }
     } else { fail++; }
   }
   clearSelection();
@@ -761,7 +763,8 @@ document.addEventListener('click', () => {
   document.querySelectorAll('.dot-menu.open').forEach(m => m.classList.remove('open'));
 });
 
-document.addEventListener('DOMContentLoaded', updateBulkBar);
+document.addEventListener('DOMContentLoaded', clearSelection);
+window.addEventListener('pageshow', clearSelection);
 
 // ---------------------------------------------------------------------------
 // Mobile card selection (long-press)
