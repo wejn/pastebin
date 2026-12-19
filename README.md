@@ -8,7 +8,7 @@ pbin stores everything on disk — text pastes become `.txt` files, binary input
 
 Pastes are private by default. Visibility is per-paste and can be toggled by the owner or an admin. Pastes can also be shared with specific users (read access without making them public).
 
-Content is rendered inline when possible. Markdown files (`.md`, `.markdown`, `text/markdown`) are rendered server-side to sanitized HTML with a Rendered/Source toggle and external images stripped. Other text and code files display in `<pre>` with syntax highlighting. Binary files show as an xxd-style hex dump (capped at 64 KB) with a download button. Text-based pastes can be edited in-place by their owner or an admin (body, title, and filename/extension), with owner/admin-only revision history, unified diffs, and restore. Expired pastes are visually dimmed in the admin list and purged automatically by a background reaper (hourly).
+Content is rendered inline when possible. Markdown files (`.md`, `.markdown`, `text/markdown`) are rendered server-side to sanitized HTML with a Rendered/Source toggle and external images stripped. Other text and code files display in `<pre>` with syntax highlighting. Binary files show as an xxd-style hex dump (capped at 64 KB) with a download button. Text-based pastes can be edited in-place by their owner or an admin (body, title, and filename/extension), with owner/admin-only revision history, unified diffs, and restore. Raster image pastes (PNG, JPEG, WebP, GIF, BMP) show an inline preview and can be **annotated** in the browser by their owner or an admin — crop, rectangle, circle/ellipse, arrow, text, and opaque redaction (black/grey/white fill) — with each save stored as a new revision. Expired pastes are visually dimmed in the admin list and purged automatically by a background reaper (hourly).
 
 ## Architecture
 
@@ -124,6 +124,14 @@ List archived revisions for a paste (owner or admin only).
 
 Fetch a specific archived revision including its body (owner or admin only).
 
+### PUT /api/paste/:id/image
+
+Replace an image paste's content with an edited image (owner or admin only); used by the in-browser annotator. `multipart/form-data` with a single `file` field containing a PNG, JPEG, or WebP (validated by decoding). The previous file is moved to an archive path next to the original (`{id}.rev-XXXX.ext`) and recorded as a file-backed revision. If the format changes (e.g. a GIF edited and saved as PNG) the filename extension follows.
+
+```json
+{"ok": true, "id": "aB3xYz12", "changed": true, "rev": 2, "url": "https://paste.example.com/p/aB3xYz12"}
+```
+
 ### POST /api/paste/:id/restore/:rev
 
 Restore an archived revision as the current content (owner or admin only). Saves the pre-restore state as a new revision.
@@ -206,14 +214,23 @@ If only `PBIN_INBOX_TOKEN` is set (no `PBIN_TOKEN`), the CLI operates in inbox-o
 |---|---|
 | `/p/:id` | Rendered view (Markdown rendered server-side with `?view=source` toggle). Private pastes require session or API token. |
 | `/p/:id?rev=N` | View archived revision `N` (owner or admin only). |
+| `/p/:id/raw?rev=N` | Raw content of archived revision `N` (owner or admin only); used to preview old image versions. |
 | `/p/:id?diff=1` | View unified diff against previous revision (owner or admin only; combine with `rev=N` or `diff=latest`). |
 | `/p/:id/raw` | Inline when possible, download for binary. See security section. |
 | `/p/:id/download` | Forced download (`Content-Disposition: attachment`). |
 | `/p/:id/qr` | QR code PNG (256px) encoding the paste URL. `?for=view\|raw\|download` selects target. Same access rules as viewing. |
 
-Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index. Text-based pastes also offer an inline **edit** button and (once edited) an owner/admin-only **history** panel with revision viewing, unified diffs, and non-destructive restore. A QR button opens a modal with tabs for view / raw / download.
+Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index. Image pastes offer an **annotate** button (see below). Text-based pastes also offer an inline **edit** button and (once edited) an owner/admin-only **history** panel with revision viewing, unified diffs, and non-destructive restore. A QR button opens a modal with tabs for view / raw / download.
 
 ---
+
+### Image annotation
+
+The annotator (`static/imgedit.js`) is plain canvas, no dependencies. Edits are non-destructive while open (shapes are an object list; crop is a viewport; undo/redo via snapshots) and are flattened only on save, so redactions really replace pixels and EXIF/metadata is dropped. PNG/JPEG/WebP are re-saved in their own format; GIF/BMP (first frame) are saved as PNG. Image revisions have no text diff; view and restore work as for text.
+
+Shortcuts: `V` select/move, `C` crop, `R` rectangle, `O` ellipse (`Shift` = circle/square), `A` arrow, `T` text (double-click a text with select to edit), `X` redact, `Del` delete selected, `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo, `Ctrl+S` save, `Esc` deselect/close.
+
+> **Redaction and history:** the unredacted original stays in revision history (owner/admin only — never served to public/shared viewers). Delete the paste and re-upload if the original must be gone entirely.
 
 ## Security
 
@@ -307,7 +324,7 @@ End-to-end tests live in `tests/` and run against a real server with a temp SQLi
 go test ./tests/... -v
 ```
 
-The suite covers: auth, paste creation and access control, raw/download/QR endpoints, inbox, sharing, delete, token management, user management, admin index, expiry, the background reaper, content-type detection, security header invariants, Markdown rendering & sanitization, text paste editing, and owner/admin-only revision history/diffs/restore.
+The suite covers: auth, paste creation and access control, raw/download/QR endpoints, inbox, sharing, delete, token management, user management, admin index, expiry, the background reaper, content-type detection, security header invariants, Markdown rendering & sanitization, text paste editing, image annotation saves, and owner/admin-only revision history/diffs/restore.
 
 ---
 
@@ -319,7 +336,8 @@ pastes          -- id, owner, title, body (legacy), filename, content_type,
                 --   updated_at, updated_by, source_token_id
 paste_shares    -- paste_id → pastes(id) ON DELETE CASCADE, username
 paste_revisions -- id, paste_id → pastes(id) ON DELETE CASCADE, rev, title,
-                --   filename, content_type, body, edited_by, created_at
+                --   filename, content_type, body, edited_by, created_at,
+                --   file_path, file_size (set for archived image revisions)
 tokens          -- id, owner, token, kind (api|inbox), label, expires_at, created_at
 users           -- username, password_hash, admin, created_at
 ```

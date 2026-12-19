@@ -129,6 +129,22 @@ pre a:hover{text-decoration:underline}
 a.rev-link,button.rev-link{background:none;border:1px solid var(--border);border-radius:3px;color:var(--muted);font-family:var(--mono);font-size:11px;padding:2px 8px;text-decoration:none;cursor:pointer}
 a.rev-link:hover,button.rev-link:hover{color:var(--text);border-color:#888}
 button.rev-link.restore:hover{color:var(--accent);border-color:var(--accent)}
+/* image preview & annotator */
+.img-preview{display:block;max-width:100%;height:auto;margin:0 auto 16px;border:1px solid var(--border);border-radius:6px;background:repeating-conic-gradient(#8882 0 25%,transparent 0 50%) 0 0/16px 16px}
+details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono);cursor:pointer;margin-bottom:8px}
+.ie-panel{display:none;flex-direction:column;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:12px;margin-bottom:16px}
+.ie-panel.open{display:flex}
+.ie-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ie-group{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.ie-group.ie-right{margin-left:auto}
+.ie-btn{background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);font-size:11px;padding:4px 8px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:26px}
+.ie-btn:hover{color:var(--text);border-color:#888}
+.ie-btn.active{color:var(--accent);border-color:var(--accent)}
+.ie-toolbar select{background:var(--bg);color:var(--muted);border:1px solid var(--border);border-radius:4px;font-family:var(--mono);font-size:11px;padding:4px 6px;min-height:26px}
+.ie-toolbar input[type=color]{width:30px;height:26px;padding:1px;border:1px solid var(--border);border-radius:4px;background:var(--bg);cursor:pointer}
+.ie-stage{position:relative;display:flex;justify-content:center;overflow:auto;background:repeating-conic-gradient(#8882 0 25%,transparent 0 50%) 0 0/16px 16px;border-radius:4px}
+.ie-stage canvas{display:block;touch-action:none;user-select:none}
+.ie-text{position:absolute;background:rgba(0,0,0,.25);border:1px dashed #4a90d9;outline:none;padding:0;margin:0;resize:none;overflow:hidden;white-space:pre;line-height:1.2;min-width:80px;z-index:5}
 .diff-empty{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;font-family:var(--mono);font-size:12px;color:var(--muted)}
 </style>
 {{if or (ne .HlLang "") .IsMarkdown}}<link id="hljs-theme" rel="stylesheet" href="/static/hljs-dark.min.css"><script src="/static/highlight.min.js"></script>{{end}}
@@ -188,6 +204,7 @@ button.rev-link.restore:hover{color:var(--accent);border-color:var(--accent)}
     <a class="btn" href="/p/{{.ID}}/download" title="download"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0018 9h-1.26A8 8 0 103 16.29"/></svg>&nbsp;download</a>
     <button class="qr-btn" onclick="openQR()" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
     {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}<button class="qr-btn" id="edit-toggle-btn" onclick="toggleEditor()" title="edit paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</button>{{end}}
+    {{if and .IsOwner .IsEditableImage (eq .ViewingRev 0)}}<button class="qr-btn" id="annotate-toggle-btn" onclick="pbinImageEditor.toggle()" title="crop, annotate, redact"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> annotate</button>{{end}}
     {{if and .IsOwner (gt .RevisionCount 0)}}<button class="qr-btn{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} active{{end}}" id="history-toggle-btn" onclick="toggleHistory()" title="revision history"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> history (v{{.CurrentRev}})</button>{{end}}
     {{if .IsOwner}}<form class="delete-form" method="post" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('Delete this paste?')"><button class="delete-btn" type="submit" title="delete paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg></button></form>{{end}}
   </div>
@@ -218,7 +235,7 @@ button.rev-link.restore:hover{color:var(--accent);border-color:var(--accent)}
         </span>
         <span class="history-actions">
           <a class="rev-link" href="/p/{{.ID}}">view</a>
-          <a class="rev-link" href="/p/{{.ID}}?diff=1">diff</a>
+          {{if not .IsImage}}<a class="rev-link" href="/p/{{.ID}}?diff=1">diff</a>{{end}}
         </span>
       </li>
       {{range .Revisions}}
@@ -232,7 +249,7 @@ button.rev-link.restore:hover{color:var(--accent);border-color:var(--accent)}
         </span>
         <span class="history-actions">
           <a class="rev-link" href="/p/{{$.ID}}?rev={{.Rev}}">view</a>
-          <a class="rev-link" href="/p/{{$.ID}}?rev={{.Rev}}&amp;diff=1">diff</a>
+          {{if not $.IsImage}}<a class="rev-link" href="/p/{{$.ID}}?rev={{.Rev}}&amp;diff=1">diff</a>{{end}}
           <button class="rev-link restore" onclick="restoreRev({{.Rev}})">restore</button>
         </span>
       </li>
@@ -246,8 +263,10 @@ button.rev-link.restore:hover{color:var(--accent);border-color:var(--accent)}
     <span>viewing revision <strong>v{{.ViewingRev}}</strong> of v{{.CurrentRev}} · {{fmtTime .ViewingRevMeta.CreatedAt}} UTC by {{.ViewingRevMeta.EditedBy}}</span>
     <span class="rev-banner-actions">
       <a class="rev-link" href="/p/{{.ID}}">latest</a>
+      {{if not .IsImage}}
       {{if gt .ViewingRev 1}}<a class="rev-link" href="/p/{{.ID}}?rev={{.ViewingRev}}&amp;diff=prev">diff vs v{{sub1 .ViewingRev}}</a>{{end}}
       <a class="rev-link" href="/p/{{.ID}}?rev={{.ViewingRev}}&amp;diff=latest">diff vs latest</a>
+      {{end}}
       <button class="rev-link restore" onclick="restoreRev({{.ViewingRev}})">restore v{{.ViewingRev}}</button>
     </span>
   </div>
@@ -276,7 +295,12 @@ button.rev-link.restore:hover{color:var(--accent);border-color:var(--accent)}
   </div>
   {{end}}
 
+  {{if and .IsOwner .IsEditableImage (eq .ViewingRev 0)}}
+  <div class="ie-panel" id="ie-panel" data-id="{{.ID}}" data-src="{{.ImageSrc}}" data-ct="{{.ContentType.String}}"></div>
+  {{end}}
+
   <div id="paste-content">
+  {{if .ImageSrc}}<img class="img-preview" src="{{.ImageSrc}}" alt="{{if .Filename.Valid}}{{.Filename.String}}{{else}}image{{end}}">{{end}}
   {{if .ImageMeta}}
   <table class="img-meta">
     <tr><td>dimensions</td><td>{{.ImageMeta.Width}} × {{.ImageMeta.Height}}</td></tr>
@@ -291,7 +315,9 @@ button.rev-link.restore:hover{color:var(--accent);border-color:var(--accent)}
     <div class="diff-empty">No content differences between {{.DiffFromLabel}} and {{.DiffToLabel}} (metadata only).</div>
     {{end}}
   {{else if .FileContent.Valid}}
-  {{if .IsHexDump}}
+  {{if and .IsHexDump .ImageSrc}}
+  <details class="hexdump"><summary>hex dump</summary><pre>{{.FileContent.String}}</pre></details>
+  {{else if .IsHexDump}}
   <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:8px">hex dump</div>
   <pre>{{.FileContent.String}}</pre>
   {{else if .IsZipListing}}
@@ -551,6 +577,8 @@ document.addEventListener('keydown', e => {
 document.addEventListener('DOMContentLoaded', openEditor);
 {{end}}
 </script>
+
+{{if and .IsOwner .IsEditableImage (eq .ViewingRev 0)}}<script src="/static/imgedit.js?v={{staticV "imgedit.js"}}"></script>{{end}}
 
 <!-- QR modal -->
 <div class="qr-overlay" id="qr-overlay" onclick="if(event.target===this)closeQR()">

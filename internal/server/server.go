@@ -79,7 +79,8 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 				return "📎"
 			}
 		},
-		"add1": func(n int) int { return n + 1 },
+		"add1":    func(n int) int { return n + 1 },
+		"staticV": staticVersion,
 		"sub1": func(n int) int { return n - 1 },
 		"pageRange": func(n int) []int {
 			pages := make([]int, n)
@@ -114,6 +115,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	s.mux.HandleFunc("POST /inbox/{token}", s.inboxCreate)
 	s.mux.HandleFunc("POST /api/paste", s.apiCreate)
 	s.mux.HandleFunc("PUT /api/paste/{id}", s.apiUpdate)
+	s.mux.HandleFunc("PUT /api/paste/{id}/image", s.apiImageUpdate)
 	s.mux.HandleFunc("DELETE /api/paste/{id}", s.apiDelete)
 	s.mux.HandleFunc("GET /api/paste/{id}/revisions", s.apiRevisionList)
 	s.mux.HandleFunc("GET /api/paste/{id}/revisions/{rev}", s.apiRevisionGet)
@@ -667,6 +669,9 @@ func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request) {
 	if fi := paste.FileInfo(); fi != nil {
 		os.Remove(fi.Path)
 	}
+	for _, rf := range paste.RevisionFiles {
+		os.Remove(rf)
+	}
 	jsonOK(w, map[string]bool{"ok": true})
 }
 
@@ -752,10 +757,6 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if !isEditableText(paste) {
-		jsonErr(w, http.StatusUnprocessableEntity, "paste is not editable text")
-		return
-	}
 	revNum, err := strconv.Atoi(r.PathValue("rev"))
 	if err != nil || revNum <= 0 {
 		jsonErr(w, http.StatusBadRequest, "invalid revision")
@@ -764,6 +765,18 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 	rev, err := s.store.GetRevision(id, revNum)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	if rev.FilePath.Valid {
+		if !isEditableImage(paste) {
+			jsonErr(w, http.StatusUnprocessableEntity, "paste is not an editable image")
+			return
+		}
+		s.restoreImageRevision(w, r, user, paste, rev)
+		return
+	}
+	if !isEditableText(paste) {
+		jsonErr(w, http.StatusUnprocessableEntity, "paste is not editable text")
 		return
 	}
 	curBody, err := readPasteText(paste)
@@ -906,6 +919,10 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		DiffText       string
 		DiffFromLabel  string
 		DiffToLabel    string
+		// Image preview / annotation
+		IsImage         bool   // raster image paste: no text diffs, show preview
+		IsEditableImage bool   // annotator can open it (owner/admin, latest only)
+		ImageSrc        string // URL for <img> preview (raw or ?rev=N)
 	}
 	view := pasteView{Paste: paste}
 
@@ -935,6 +952,13 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			if meta, err := probeImage(paste.FilePath.String); err == nil {
 				view.ImageMeta = meta
 			}
+			view.IsImage = true
+			view.ImageSrc = "/p/" + paste.ID + "/raw"
+			if paste.UpdatedAt.Valid {
+				// Cache-bust after edits (raw responses carry no validators).
+				view.ImageSrc += "?v=" + strings.NewReplacer(":", "", "-", "").Replace(paste.UpdatedAt.String)
+			}
+			view.IsEditableImage = isEditableImage(paste)
 			paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
 			paste.IsHexDump = true
 		} else if isZipFile(paste.ContentType, paste.Filename) {
@@ -1002,14 +1026,27 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			paste.Title = rev.Title
 			paste.Filename = rev.Filename
 			paste.ContentType = rev.ContentType
-			paste.FileSize = sql.NullInt64{Int64: int64(len(rev.Body)), Valid: true}
-			paste.FileContent = sql.NullString{String: rev.Body, Valid: true}
-			view.HlLang = detectHlLang(rev.Filename.String, rev.ContentType.String)
+			if rev.FilePath.Valid {
+				// File-backed (image) revision: preview the archived file.
+				paste.FileSize = rev.FileSize
+				paste.FileContent = sql.NullString{String: hexDump(rev.FilePath.String), Valid: true}
+				paste.IsHexDump = true
+				view.HlLang = ""
+				view.ImageMeta = nil
+				if meta, err := probeImage(rev.FilePath.String); err == nil {
+					view.ImageMeta = meta
+				}
+				view.ImageSrc = fmt.Sprintf("/p/%s/raw?rev=%d", paste.ID, revNum)
+			} else {
+				paste.FileSize = sql.NullInt64{Int64: int64(len(rev.Body)), Valid: true}
+				paste.FileContent = sql.NullString{String: rev.Body, Valid: true}
+				view.HlLang = detectHlLang(rev.Filename.String, rev.ContentType.String)
+			}
 		}
 	}
 
 	// Unified diff view (?diff=1|prev|latest)
-	if diffMode := q.Get("diff"); diffMode != "" && view.RevisionCount > 0 {
+	if diffMode := q.Get("diff"); diffMode != "" && view.RevisionCount > 0 && !view.IsImage {
 		var fromLabel, toLabel, fromText, toText string
 		if view.ViewingRev > 0 {
 			if diffMode == "latest" || view.ViewingRev == 1 {
@@ -1077,6 +1114,10 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 	paste, err := s.getPaste(r.PathValue("id"), r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	if r.URL.Query().Has("rev") {
+		s.serveRevisionRaw(w, r, paste)
 		return
 	}
 
@@ -1487,6 +1528,9 @@ func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if fi := paste.FileInfo(); fi != nil {
 		os.Remove(fi.Path)
+	}
+	for _, rf := range paste.RevisionFiles {
+		os.Remove(rf)
 	}
 	http.Redirect(w, r, "/admin", http.StatusFound)
 }

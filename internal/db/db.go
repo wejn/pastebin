@@ -93,6 +93,9 @@ func migrate(d *sql.DB) error {
 		`ALTER TABLE pastes ADD COLUMN source_token_id INTEGER REFERENCES tokens(id) ON DELETE SET NULL`,
 		`ALTER TABLE pastes ADD COLUMN updated_at TEXT`,
 		`ALTER TABLE pastes ADD COLUMN updated_by TEXT`,
+		// Binary (image) revisions archive the previous file on disk instead of in body.
+		`ALTER TABLE paste_revisions ADD COLUMN file_path TEXT`,
+		`ALTER TABLE paste_revisions ADD COLUMN file_size INTEGER`,
 	} {
 		if _, err := d.Exec(stmt); err != nil {
 			if !isDuplicateColumn(err) {

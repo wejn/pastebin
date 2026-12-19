@@ -38,6 +38,8 @@ type Paste struct {
 	SourceTokenID    sql.NullInt64
 	SourceTokenKind  sql.NullString
 	SourceTokenLabel sql.NullString
+	// RevisionFiles is populated by Delete with archived revision files to remove.
+	RevisionFiles []string
 }
 
 type CreateParams struct {
@@ -291,17 +293,25 @@ func (s *Store) Delete(id, owner string, isAdmin bool) (*Paste, error) {
 	if !isAdmin && p.Owner != owner {
 		return nil, ErrForbidden
 	}
+	// Grab archived revision files before the cascade drops their rows.
+	p.RevisionFiles, _ = s.RevisionFilePaths(id)
 	_, err = s.db.Exec(`DELETE FROM pastes WHERE id=?`, id)
 	return p, err
 }
 
 func (s *Store) PurgeExpired() (int64, error) {
-	// Fetch file paths before deleting so we can clean up disk
+	// Fetch file paths (current + archived revisions) before deleting so we can clean up disk
 	rows, err := s.db.Query(`
 		SELECT file_path FROM pastes
 		WHERE expires_at IS NOT NULL
 		  AND expires_at < strftime('%Y-%m-%dT%H:%M:%SZ','now')
-		  AND file_path IS NOT NULL`)
+		  AND file_path IS NOT NULL
+		UNION ALL
+		SELECT r.file_path FROM paste_revisions r JOIN pastes p ON p.id = r.paste_id
+		WHERE p.expires_at IS NOT NULL
+		  AND p.expires_at < strftime('%Y-%m-%dT%H:%M:%SZ','now')
+		  AND r.file_path IS NOT NULL`)
+
 	if err != nil {
 		return 0, err
 	}
@@ -378,8 +388,12 @@ type Revision struct {
 	Filename    sql.NullString
 	ContentType sql.NullString
 	Body        string
-	EditedBy    string
-	CreatedAt   string
+	// FilePath/FileSize are set for binary (image) revisions, whose content
+	// lives in an archived file on disk rather than in Body.
+	FilePath  sql.NullString
+	FileSize  sql.NullInt64
+	EditedBy  string
+	CreatedAt string
 }
 
 type RevisionMeta struct {
@@ -390,6 +404,7 @@ type RevisionMeta struct {
 	EditedBy    string `json:"edited_by"`
 	CreatedAt   string `json:"created_at"`
 	Size        int    `json:"size"`
+	IsFile      bool   `json:"is_file"`
 }
 
 type UpdateParams struct {
@@ -401,6 +416,12 @@ type UpdateParams struct {
 	PrevBody     string
 	EditedBy     string
 	SaveRevision bool
+	// FilePath, when non-nil, replaces the paste's current file_path.
+	FilePath *string
+	// PrevFilePath/PrevFileSize archive the previous content as a file-backed
+	// revision (binary edits). When set, PrevBody is ignored.
+	PrevFilePath string
+	PrevFileSize int64
 }
 
 // Update updates a paste's metadata (and body for legacy rows), optionally
@@ -444,10 +465,17 @@ func (s *Store) Update(id, requester string, isAdmin bool, params UpdateParams) 
 			prevAuthor = updatedBy.String
 		}
 		nextRev := maxRev + 1
+		var revFilePath, revFileSize interface{}
+		prevBody := params.PrevBody
+		if params.PrevFilePath != "" {
+			revFilePath = params.PrevFilePath
+			revFileSize = params.PrevFileSize
+			prevBody = ""
+		}
 		_, err = tx.Exec(`
-			INSERT INTO paste_revisions (paste_id, rev, title, filename, content_type, body, edited_by, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, nextRev, curTitle, curFilename, curContentType, params.PrevBody, prevAuthor, prevCreated,
+			INSERT INTO paste_revisions (paste_id, rev, title, filename, content_type, body, edited_by, created_at, file_path, file_size)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, nextRev, curTitle, curFilename, curContentType, prevBody, prevAuthor, prevCreated, revFilePath, revFileSize,
 		)
 		if err != nil {
 			return 0, err
@@ -489,6 +517,11 @@ func (s *Store) Update(id, requester string, isAdmin bool, params UpdateParams) 
 	if err != nil {
 		return 0, err
 	}
+	if params.FilePath != nil {
+		if _, err = tx.Exec(`UPDATE pastes SET file_path=? WHERE id=?`, *params.FilePath, id); err != nil {
+			return 0, err
+		}
+	}
 
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -499,7 +532,8 @@ func (s *Store) Update(id, requester string, isAdmin bool, params UpdateParams) 
 // ListRevisions returns metadata for all archived revisions of a paste, newest first.
 func (s *Store) ListRevisions(pasteID string) ([]RevisionMeta, error) {
 	rows, err := s.db.Query(`
-		SELECT rev, title, filename, content_type, edited_by, created_at, length(CAST(body AS BLOB))
+		SELECT rev, title, filename, content_type, edited_by, created_at,
+		       COALESCE(file_size, length(CAST(body AS BLOB))), file_path IS NOT NULL
 		FROM paste_revisions
 		WHERE paste_id=?
 		ORDER BY rev DESC`, pasteID)
@@ -512,7 +546,7 @@ func (s *Store) ListRevisions(pasteID string) ([]RevisionMeta, error) {
 	for rows.Next() {
 		var m RevisionMeta
 		var title, filename, ct sql.NullString
-		if err := rows.Scan(&m.Rev, &title, &filename, &ct, &m.EditedBy, &m.CreatedAt, &m.Size); err != nil {
+		if err := rows.Scan(&m.Rev, &title, &filename, &ct, &m.EditedBy, &m.CreatedAt, &m.Size, &m.IsFile); err != nil {
 			return nil, err
 		}
 		m.Title = title.String
@@ -527,10 +561,10 @@ func (s *Store) ListRevisions(pasteID string) ([]RevisionMeta, error) {
 func (s *Store) GetRevision(pasteID string, rev int) (*Revision, error) {
 	var r Revision
 	err := s.db.QueryRow(`
-		SELECT id, paste_id, rev, title, filename, content_type, body, edited_by, created_at
+		SELECT id, paste_id, rev, title, filename, content_type, body, file_path, file_size, edited_by, created_at
 		FROM paste_revisions
 		WHERE paste_id=? AND rev=?`, pasteID, rev).
-		Scan(&r.ID, &r.PasteID, &r.Rev, &r.Title, &r.Filename, &r.ContentType, &r.Body, &r.EditedBy, &r.CreatedAt)
+		Scan(&r.ID, &r.PasteID, &r.Rev, &r.Title, &r.Filename, &r.ContentType, &r.Body, &r.FilePath, &r.FileSize, &r.EditedBy, &r.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -538,6 +572,24 @@ func (s *Store) GetRevision(pasteID string, rev int) (*Revision, error) {
 		return nil, err
 	}
 	return &r, nil
+}
+
+// RevisionFilePaths returns the on-disk archive files of a paste's
+// file-backed revisions, so callers can clean them up when deleting.
+func (s *Store) RevisionFilePaths(pasteID string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT file_path FROM paste_revisions WHERE paste_id=? AND file_path IS NOT NULL`, pasteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err == nil && p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
 }
 
 // CountRevisions returns the number of archived revisions for a paste.
