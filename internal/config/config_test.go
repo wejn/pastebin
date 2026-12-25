@@ -79,4 +79,76 @@ users:
 			}
 		}
 	})
+
+	t.Run("rejects placeholder and short tokens", func(t *testing.T) {
+		pPlaceholder := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+    token: "alice-api-token-replace-me"
+`)
+		if _, err := Load(pPlaceholder); err == nil || !strings.Contains(err.Error(), "placeholder") {
+			t.Fatalf("expected placeholder token error, got %v", err)
+		}
+
+		pShort := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+    inbox_token: "tooshort"
+`)
+		if _, err := Load(pShort); err == nil || !strings.Contains(err.Error(), "16 characters") {
+			t.Fatalf("expected short token error, got %v", err)
+		}
+	})
+
+	t.Run("rejects case-insensitive duplicate usernames", func(t *testing.T) {
+		p := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+  - username: Alice
+    password_hash: "$2a$10$hash"
+`)
+		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Fatalf("expected duplicate username error, got %v", err)
+		}
+	})
+
+	t.Run("validates trusted_proxies and defaults limits", func(t *testing.T) {
+		pBad := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+trusted_proxies: ["not-a-cidr"]
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+`)
+		if _, err := Load(pBad); err == nil || !strings.Contains(err.Error(), "trusted_proxies") {
+			t.Fatalf("expected trusted_proxies error, got %v", err)
+		}
+
+		pGood := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+trusted_proxies: ["172.17.0.0/16", "10.0.0.1"]
+users:
+  - username: alice
+    token: "0123456789abcdef0123456789abcdef"
+`)
+		cfg, err := Load(pGood)
+		if err != nil {
+			t.Fatalf("expected valid token-only user config, got %v", err)
+		}
+		if cfg.SessionMaxAge() != 30*24*time.Hour {
+			t.Errorf("SessionMaxAge = %v, want 30d", cfg.SessionMaxAge())
+		}
+		if cfg.MaxRevisionsLimit() != 50 {
+			t.Errorf("MaxRevisionsLimit = %d, want 50", cfg.MaxRevisionsLimit())
+		}
+		if cfg.InboxRateLimit() != 30 {
+			t.Errorf("InboxRateLimit = %d, want 30", cfg.InboxRateLimit())
+		}
+	})
 }

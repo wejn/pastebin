@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
@@ -23,19 +24,24 @@ type User struct {
 	Username     string `yaml:"username"`
 	PasswordHash string `yaml:"password_hash"`
 	IsAdmin      bool   `yaml:"admin"`
+	Disabled     bool   `yaml:"-"`
 	Token        string `yaml:"token"`
 	InboxToken   string `yaml:"inbox_token"`
 }
 
 type Config struct {
-	ListenAddr     string `yaml:"listen_addr"`
-	BaseURL        string `yaml:"base_url"`
-	DatabasePath   string `yaml:"database_path"`
-	UploadsDir     string `yaml:"uploads_dir"`
-	MaxFileSize    int64  `yaml:"max_file_size"`
-	SessionTTLDays int    `yaml:"session_ttl_days"`
-	SecretKey      string `yaml:"secret_key"`
-	Users          []User `yaml:"users"`
+	ListenAddr        string   `yaml:"listen_addr"`
+	BaseURL           string   `yaml:"base_url"`
+	DatabasePath      string   `yaml:"database_path"`
+	UploadsDir        string   `yaml:"uploads_dir"`
+	MaxFileSize       int64    `yaml:"max_file_size"`
+	SessionTTLDays    int      `yaml:"session_ttl_days"`
+	SessionMaxAgeDays int      `yaml:"session_max_age_days"`
+	InboxMaxPerMinute int      `yaml:"inbox_max_per_minute"`
+	MaxRevisions      int      `yaml:"max_revisions"`
+	TrustedProxies    []string `yaml:"trusted_proxies"`
+	SecretKey         string   `yaml:"secret_key"`
+	Users             []User   `yaml:"users"`
 }
 
 // SessionTTL returns the configured sliding session duration, defaulting to 7 days.
@@ -44,6 +50,68 @@ func (c *Config) SessionTTL() time.Duration {
 		return time.Duration(c.SessionTTLDays) * 24 * time.Hour
 	}
 	return 7 * 24 * time.Hour
+}
+
+// SessionMaxAge returns the absolute maximum session lifetime, defaulting to
+// max(30 days, SessionTTL()). Always returns at least SessionTTL().
+func (c *Config) SessionMaxAge() time.Duration {
+	ttl := c.SessionTTL()
+	if c.SessionMaxAgeDays > 0 {
+		d := time.Duration(c.SessionMaxAgeDays) * 24 * time.Hour
+		if d < ttl {
+			return ttl
+		}
+		return d
+	}
+	def := 30 * 24 * time.Hour
+	if ttl > def {
+		return ttl
+	}
+	return def
+}
+
+// MaxRevisionsLimit returns the maximum archived revisions kept per paste, defaulting to 50.
+func (c *Config) MaxRevisionsLimit() int {
+	if c.MaxRevisions > 0 {
+		return c.MaxRevisions
+	}
+	return 50
+}
+
+// InboxRateLimit returns the max inbox uploads per IP per minute, defaulting to 30.
+func (c *Config) InboxRateLimit() int {
+	if c.InboxMaxPerMinute > 0 {
+		return c.InboxMaxPerMinute
+	}
+	return 30
+}
+
+// ParseTrustedProxies parses a list of IP addresses or CIDR prefixes.
+func ParseTrustedProxies(list []string) ([]netip.Prefix, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	out := make([]netip.Prefix, 0, len(list))
+	for _, raw := range list {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("invalid trusted_proxies entry %q: %w", raw, err)
+			}
+			out = append(out, p)
+		} else {
+			a, err := netip.ParseAddr(s)
+			if err != nil {
+				return nil, fmt.Errorf("invalid trusted_proxies entry %q: %w", raw, err)
+			}
+			out = append(out, netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
+	return out, nil
 }
 
 func Load(path string) (*Config, error) {
@@ -82,10 +150,14 @@ func Load(path string) (*Config, error) {
 	if len(cfg.SecretKey) < 32 {
 		return nil, fmt.Errorf("secret_key must be at least 32 characters")
 	}
+	if _, err := ParseTrustedProxies(cfg.TrustedProxies); err != nil {
+		return nil, err
+	}
 	if len(cfg.Users) == 0 {
 		return nil, fmt.Errorf("at least one user is required")
 	}
 
+	seenUsers := make(map[string]bool, len(cfg.Users))
 	for i := range cfg.Users {
 		u := &cfg.Users[i]
 		if u.Username == "" {
@@ -94,8 +166,30 @@ func Load(path string) (*Config, error) {
 		if !ValidUsername(u.Username) {
 			return nil, fmt.Errorf("invalid username %q", u.Username)
 		}
+		lower := strings.ToLower(u.Username)
+		if seenUsers[lower] {
+			return nil, fmt.Errorf("duplicate username %q (case-insensitive)", u.Username)
+		}
+		seenUsers[lower] = true
 		if u.PasswordHash == "" && u.Token == "" {
 			return nil, fmt.Errorf("user %q needs password_hash or token", u.Username)
+		}
+		for _, tok := range []struct {
+			kind string
+			val  string
+		}{
+			{"token", u.Token},
+			{"inbox_token", u.InboxToken},
+		} {
+			if tok.val == "" {
+				continue
+			}
+			if strings.Contains(strings.ToLower(tok.val), "replace-me") {
+				return nil, fmt.Errorf("user %q %s must not use an example placeholder", u.Username, tok.kind)
+			}
+			if len(tok.val) < 16 {
+				return nil, fmt.Errorf("user %q %s must be at least 16 characters", u.Username, tok.kind)
+			}
 		}
 	}
 
