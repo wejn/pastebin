@@ -33,6 +33,7 @@ Dependencies: Python 3.6+, stdlib only.
 import argparse
 import json
 import os
+import secrets
 import shlex
 import ssl
 import subprocess
@@ -145,22 +146,31 @@ def require_config(url, token, label="PBIN_TOKEN"):
 # HTTP helpers (stdlib only, multipart by hand)
 # ---------------------------------------------------------------------------
 
-BOUNDARY = "----PbinFormBoundary7MA4YWxkTrZu0gW"
+def _sanitize_header_value(value):
+    return str(value).replace("\r", "").replace("\n", "").replace("\x00", "")
 
 
-def _encode_field(name, value):
+def _escape_header_param(value):
+    return _sanitize_header_value(value).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _encode_field(boundary, name, value):
+    safe_name = _escape_header_param(name)
     return (
-        f"--{BOUNDARY}\r\n"
-        f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{safe_name}"\r\n\r\n'
         f"{value}\r\n"
     ).encode()
 
 
-def _encode_file(name, filename, data, content_type="application/octet-stream"):
+def _encode_file(boundary, name, filename, data, content_type="application/octet-stream"):
+    safe_name = _escape_header_param(name)
+    safe_filename = _escape_header_param(filename)
+    safe_ct = _sanitize_header_value(content_type)
     header = (
-        f"--{BOUNDARY}\r\n"
-        f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
-        f"Content-Type: {content_type}\r\n\r\n"
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{safe_name}"; filename="{safe_filename}"\r\n'
+        f"Content-Type: {safe_ct}\r\n\r\n"
     ).encode()
     return header + data + b"\r\n"
 
@@ -171,14 +181,15 @@ def multipart_body(fields, file_tuple=None):
     file_tuple: (field_name, filename, bytes[, content_type]) or None
     Returns (body_bytes, content_type_header)
     """
+    boundary = f"----PbinFormBoundary{secrets.token_hex(16)}"
     parts = []
     for k, v in fields.items():
-        parts.append(_encode_field(k, v))
+        parts.append(_encode_field(boundary, k, v))
     if file_tuple:
-        parts.append(_encode_file(*file_tuple))
-    parts.append(f"--{BOUNDARY}--\r\n".encode())
+        parts.append(_encode_file(boundary, *file_tuple))
+    parts.append(f"--{boundary}--\r\n".encode())
     body = b"".join(parts)
-    ct = f"multipart/form-data; boundary={BOUNDARY}"
+    ct = f"multipart/form-data; boundary={boundary}"
     return body, ct
 
 

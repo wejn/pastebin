@@ -458,7 +458,12 @@ async function doUpload(file, textOverride) {
   const r = await fetch('/api/paste', {method:'POST', body:fd});
   const data = await r.json();
   if (r.ok) {
-    status.innerHTML = '<a href="' + data.url + '" target="_blank">' + data.url + '</a>';
+    const a = document.createElement('a');
+    a.href = data.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = data.url;
+    status.replaceChildren(a);
     document.getElementById('uptext').value = '';
     document.getElementById('upfile').value = '';
     document.getElementById('uptitle').value = '';
@@ -639,12 +644,18 @@ function updateShareLink(id, delta) {
   }
 }
 
+function activeBulkShareUser() {
+  const isMobile = document.body.classList.contains('card-select-mode') || window.matchMedia('(max-width: 640px)').matches;
+  const sel = isMobile
+    ? (document.getElementById('mobile-bulk-share-user') || document.getElementById('bulk-share-user'))
+    : (document.getElementById('bulk-share-user') || document.getElementById('mobile-bulk-share-user'));
+  return sel ? sel.value : '';
+}
+
 async function bulkShare() {
   const rows = selectedManageable();
   if (!rows.length) return;
-  const sel = document.getElementById('bulk-share-user') || document.getElementById('mobile-bulk-share-user');
-  if (!sel) return;
-  const user = sel.value;
+  const user = activeBulkShareUser();
   if (!user) return;
   setProgress('sharing…');
   let ok = 0, fail = 0;
@@ -662,9 +673,7 @@ async function bulkShare() {
 async function bulkUnshare() {
   const rows = selectedManageable();
   if (!rows.length) return;
-  const sel = document.getElementById('bulk-share-user') || document.getElementById('mobile-bulk-share-user');
-  if (!sel) return;
-  const user = sel.value;
+  const user = activeBulkShareUser();
   if (!user) return;
   setProgress('unsharing…');
   let ok = 0, fail = 0;
@@ -690,7 +699,7 @@ async function bulkDownload() {
   // fetch all in parallel
   await Promise.all(rows.map(async row => {
     const id = row.dataset.id;
-    let name = row.dataset.filename || id;
+    let name = (row.dataset.filename || id).replace(/[\/\\]/g, '_').replace(/^\.+/, '') || id;
     // ensure unique filenames in zip
     if (usedNames[name] !== undefined) {
       usedNames[name]++;

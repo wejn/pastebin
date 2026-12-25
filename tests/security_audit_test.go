@@ -6,6 +6,10 @@ import (
 	"image/color"
 	"log"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -388,6 +392,95 @@ func TestSecurityAudit_HeadersLogsMarkdownAndBinary(t *testing.T) {
 		}
 		if p.ContentType.String != "application/octet-stream" || !strings.HasSuffix(p.FilePath.String, ".bin") {
 			t.Errorf("expected binary classification for NUL-containing payload, got ct=%q path=%q", p.ContentType.String, p.FilePath.String)
+		}
+	})
+}
+
+func TestSecurityAudit_UICLIAndIDs(t *testing.T) {
+	h := newHarness(t)
+
+	t.Run("generated paste IDs are 10-char alphanumeric", func(t *testing.T) {
+		idRe := regexp.MustCompile(`^[0-9A-Za-z]{10}$`)
+		for i := 0; i < 50; i++ {
+			_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: fmt.Sprintf("id check %d", i)})
+			if !idRe.MatchString(pr.ID) {
+				t.Fatalf("unexpected paste ID %q (must match ^[0-9A-Za-z]{10}$)", pr.ID)
+			}
+			if strings.HasPrefix(pr.ID, "-") || strings.HasPrefix(pr.ID, "_") {
+				t.Fatalf("paste ID %q must not start with '-' or '_'", pr.ID)
+			}
+		}
+	})
+
+	t.Run("pbin-cli handles payload containing legacy hardcoded boundary", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		cliPath, err := filepath.Abs("../pbin-cli")
+		if err != nil {
+			t.Fatalf("abs pbin-cli: %v", err)
+		}
+		payload := "before\r\n------PbinFormBoundary7MA4YWxkTrZu0gW\r\n" +
+			`Content-Disposition: form-data; name="public"` + "\r\n\r\n1\r\n" +
+			"------PbinFormBoundary7MA4YWxkTrZu0gW--\r\nafter\n"
+
+		cmd := exec.Command("python3", cliPath, "--id-only", "-f", "boundary.txt")
+		cmd.Env = append(os.Environ(), "PBIN_URL="+h.srv.URL, "PBIN_TOKEN="+h.aliceToken)
+		cmd.Stdin = strings.NewReader(payload)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("pbin-cli upload failed: %v\n%s", err, string(out))
+		}
+		id := strings.TrimSpace(string(out))
+
+		p, err := h.st.GetAdmin(id)
+		if err != nil {
+			t.Fatalf("GetAdmin(%q): %v", id, err)
+		}
+		if p.Public {
+			t.Errorf("embedded legacy boundary injected public=1 field")
+		}
+
+		aliceSession := h.loginAs("alice")
+		r := h.get(aliceSession, "/p/"+id+"/raw")
+		defer r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+		if got := readBody(r); got != payload {
+			t.Errorf("raw body mismatch after legacy-boundary upload:\ngot:  %q\nwant: %q", got, payload)
+		}
+	})
+
+	t.Run("templates avoid status.innerHTML and fix mobile bulk share and target=_blank rel", func(t *testing.T) {
+		adminBytes, err := os.ReadFile("../internal/server/templates/admin.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		adminHTML := string(adminBytes)
+		if strings.Contains(adminHTML, "status.innerHTML") {
+			t.Errorf("admin.html still contains status.innerHTML")
+		}
+		if !strings.Contains(adminHTML, "function activeBulkShareUser()") {
+			t.Errorf("admin.html missing activeBulkShareUser helper")
+		}
+		if !strings.Contains(adminHTML, `.replace(/[\/\\]/g, '_')`) {
+			t.Errorf("admin.html missing zip filename sanitization")
+		}
+
+		inboxBytes, err := os.ReadFile("../internal/server/templates/inbox.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(inboxBytes), "status.innerHTML") {
+			t.Errorf("inbox.html still contains status.innerHTML")
+		}
+
+		tokensBytes, err := os.ReadFile("../internal/server/templates/tokens.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokensHTML := string(tokensBytes)
+		if strings.Count(tokensHTML, `target="_blank"`) != strings.Count(tokensHTML, `target="_blank" rel="noopener noreferrer"`) {
+			t.Errorf("tokens.html has target=_blank link without rel=noopener noreferrer")
 		}
 	})
 }

@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"crypto/rand"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -2813,10 +2812,27 @@ func truthy(s string) bool {
 	return s == "true" || s == "1" || s == "yes"
 }
 
+const idAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
 func newID() string {
-	b := make([]byte, 6)
-	rand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
+	const idLen = 10
+	const maxByte = 256 - (256 % len(idAlphabet)) // 248 for uniform sampling
+	out := make([]byte, 0, idLen)
+	buf := make([]byte, idLen*2)
+	for len(out) < idLen {
+		if _, err := rand.Read(buf); err != nil {
+			panic("crypto/rand failed: " + err.Error())
+		}
+		for _, b := range buf {
+			if int(b) < maxByte {
+				out = append(out, idAlphabet[int(b)%len(idAlphabet)])
+				if len(out) == idLen {
+					break
+				}
+			}
+		}
+	}
+	return string(out)
 }
 
 // ---- Edit & text paste helpers ---------------------------------------------

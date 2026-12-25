@@ -141,7 +141,7 @@ tr:hover td{background:var(--surface)}
         <span class="token-val{{if $expired}} expired{{end}}" onclick="copyToken('{{.Value}}', this)" title="click to copy">{{.Value}}</span>
         <span class="copied" id="copied-{{.ID}}">copied!</span>
         {{if and (eq .Kind "inbox") (not $expired)}}
-        <a class="inbox-link" href="/inbox/{{.Value}}" target="_blank"> [inbox page]</a>
+        <a class="inbox-link" href="/inbox/{{.Value}}" target="_blank" rel="noopener noreferrer"> [inbox page]</a>
         {{end}}
       </td>
       <td><span class="kind-badge {{.Kind}}">{{.Kind}}</span></td>
@@ -178,7 +178,7 @@ tr:hover td{background:var(--surface)}
     <div class="tok-card-bottom">
       <div style="display:flex;gap:8px;align-items:center">
         {{if and (eq .Kind "inbox") (not $expired)}}
-        <a class="inbox-link" href="/inbox/{{.Value}}" target="_blank">inbox page</a>
+        <a class="inbox-link" href="/inbox/{{.Value}}" target="_blank" rel="noopener noreferrer">inbox page</a>
         {{end}}
         <span class="copied" id="mcopied-{{.ID}}">copied!</span>
       </div>

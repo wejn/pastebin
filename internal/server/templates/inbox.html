@@ -96,7 +96,12 @@ async function doUpload(fileOverride) {
   btn.disabled = false;
   if (r.ok) {
     status.className = 'status ok';
-    status.innerHTML = '✓ sent &mdash; <a href="' + data.url + '" target="_blank">' + data.url + '</a>';
+    const a = document.createElement('a');
+    a.href = data.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = data.url;
+    status.replaceChildren(document.createTextNode('✓ sent — '), a);
     document.getElementById('body').value = '';
     document.getElementById('file').value = '';
     document.getElementById('title').value = '';
