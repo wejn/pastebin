@@ -15,34 +15,55 @@ import (
 	"io"
 	"log"
 	"mime"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/skip2/go-qrcode"
 	"github.com/yourname/pbin/internal/auth"
 	"github.com/yourname/pbin/internal/config"
 	"github.com/yourname/pbin/internal/store"
+	"golang.org/x/crypto/bcrypt"
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 )
 
 type Server struct {
-	cfg    *config.Config
-	store  *store.Store
-	tokens *store.TokenStore
-	users  *store.UserStore
-	mux    *http.ServeMux
-	tmpls  *template.Template
-	logger *log.Logger
+	cfg          *config.Config
+	store        *store.Store
+	tokens       *store.TokenStore
+	users        *store.UserStore
+	mux          *http.ServeMux
+	csrf         *http.CrossOriginProtection
+	loginLimiter *loginRateLimiter
+	tmpls        *template.Template
+	logger       *log.Logger
 }
 
 func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.UserStore) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, tokens: ts, users: us, mux: http.NewServeMux(), logger: log.Default()}
+	csrf := http.NewCrossOriginProtection()
+	if cfg.BaseURL != "" {
+		if u, err := url.Parse(cfg.BaseURL); err == nil && u.Scheme != "" && u.Host != "" {
+			_ = csrf.AddTrustedOrigin(u.Scheme + "://" + u.Host)
+		}
+	}
+	s := &Server{
+		cfg:          cfg,
+		store:        st,
+		tokens:       ts,
+		users:        us,
+		mux:          http.NewServeMux(),
+		csrf:         csrf,
+		loginLimiter: newLoginRateLimiter(20, time.Minute),
+		logger:       log.Default(),
+	}
 
 	tmpls, err := template.New("").Funcs(template.FuncMap{
 		"fmtTime": func(s string) string {
@@ -170,7 +191,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 func (s *Server) SetLogger(l *log.Logger) { s.logger = l }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.loggingMiddleware(s.mux).ServeHTTP(w, r)
+	s.loggingMiddleware(s.csrf.Handler(s.mux)).ServeHTTP(w, r)
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data any) {
@@ -241,6 +262,13 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
+// isSecureRequest reports whether the request arrived over HTTPS (directly or via proxy/config).
+func (s *Server) isSecureRequest(r *http.Request) bool {
+	return strings.HasPrefix(strings.ToLower(s.cfg.BaseURL), "https://") ||
+		r.TLS != nil ||
+		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
 // resolveUser returns the authenticated user from a Bearer token or session cookie.
 // Always reads from DB so password/admin changes take effect immediately.
 // When authenticated via session cookie, refreshes the cookie if due.
@@ -257,10 +285,10 @@ func (s *Server) resolveUser(w http.ResponseWriter, r *http.Request) *config.Use
 		return nil
 	}
 	u, err := s.users.Get(sess.Username)
-	if err != nil || u.PasswordHash == "" {
+	if err != nil || !auth.VerifyUser(sess, u, s.cfg.SecretKey) {
 		return nil
 	}
-	auth.RefreshSession(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL())
+	auth.RefreshSession(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL(), s.isSecureRequest(r))
 	return u
 }
 
@@ -1371,24 +1399,114 @@ func (s *Server) adminLoginPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "login.html", map[string]string{"Error": ""})
 }
 
+var (
+	dummyHashOnce sync.Once
+	dummyHash     []byte
+)
+
+func getDummyPasswordHash() []byte {
+	dummyHashOnce.Do(func() {
+		dummyHash, _ = bcrypt.GenerateFromPassword([]byte("pbin-dummy-password"), bcrypt.DefaultCost)
+	})
+	return dummyHash
+}
+
+type loginRateLimiter struct {
+	mu       sync.Mutex
+	attempts map[string][]time.Time
+	limit    int
+	window   time.Duration
+}
+
+func newLoginRateLimiter(limit int, window time.Duration) *loginRateLimiter {
+	return &loginRateLimiter{
+		attempts: make(map[string][]time.Time),
+		limit:    limit,
+		window:   window,
+	}
+}
+
+func (l *loginRateLimiter) allow(ip string) bool {
+	now := time.Now()
+	cutoff := now.Add(-l.window)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.attempts) > 1000 {
+		for k, ts := range l.attempts {
+			kept := ts[:0]
+			for _, t := range ts {
+				if t.After(cutoff) {
+					kept = append(kept, t)
+				}
+			}
+			if len(kept) == 0 {
+				delete(l.attempts, k)
+			} else {
+				l.attempts[k] = kept
+			}
+		}
+	}
+	ts := l.attempts[ip]
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= l.limit {
+		l.attempts[ip] = kept
+		return false
+	}
+	l.attempts[ip] = append(kept, now)
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); xr != "" {
+			if net.ParseIP(xr) != nil {
+				return xr
+			}
+		}
+	}
+	return host
+}
+
 func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.loginLimiter.allow(clientIP(r)) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusTooManyRequests)
+		s.render(w, "login.html", map[string]string{"Error": "too many login attempts, try again later"})
+		return
+	}
 	r.ParseForm()
 	username := r.FormValue("username")
 	password := r.FormValue("password")
 
 	u, err := s.users.Get(username)
-	if err != nil || u.PasswordHash == "" || !u.CheckPassword(password) {
+	if err != nil || u.PasswordHash == "" {
+		_ = bcrypt.CompareHashAndPassword(getDummyPasswordHash(), []byte(password))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		s.render(w, "login.html", map[string]string{"Error": "invalid credentials"})
 		return
 	}
-	auth.SetSession(w, u, s.cfg.SecretKey, s.cfg.SessionTTL())
+	if !u.CheckPassword(password) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		s.render(w, "login.html", map[string]string{"Error": "invalid credentials"})
+		return
+	}
+	auth.SetSession(w, u, s.cfg.SecretKey, s.cfg.SessionTTL(), s.isSecureRequest(r))
 	http.Redirect(w, r, "/admin", http.StatusFound)
 }
 
 func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
-	auth.ClearSession(w)
+	auth.ClearSession(w, s.isSecureRequest(r))
 	http.Redirect(w, r, "/admin/login", http.StatusFound)
 }
 
@@ -1500,13 +1618,6 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userTokens, _ := s.tokens.ListByOwner(user.Username)
-	apiToken := ""
-	for _, t := range userTokens {
-		if t.Kind == store.TokenKindAPI && !t.IsExpired() {
-			apiToken = t.Value
-			break
-		}
-	}
 	allUsers, _ := s.users.List()
 
 	// ?all=1 loads up to loadAllLimit pastes for bulk ops (desktop only)
@@ -1530,7 +1641,6 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 			"AllMode":    true,
 			"Capped":     capped,
 			"Tokens":     userTokens,
-			"APIToken":   apiToken,
 			"BaseURL":    s.baseURL(r),
 			"Users":      allUsers,
 		})
@@ -1568,7 +1678,6 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 		"AllMode":    false,
 		"Capped":     false,
 		"Tokens":     userTokens,
-		"APIToken":   apiToken,
 		"BaseURL":    s.baseURL(r),
 		"Users":      allUsers,
 	})
@@ -1916,7 +2025,7 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 
 	// If user changed their own password, redirect to login to re-authenticate
 	if target == user.Username {
-		auth.ClearSession(w)
+		auth.ClearSession(w, s.isSecureRequest(r))
 		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return
 	}
@@ -2004,13 +2113,13 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.
 		return nil
 	}
 	u, err := s.users.Get(sess.Username)
-	if err != nil || u.PasswordHash == "" {
-		// User not found or disabled
-		auth.ClearSession(w)
+	if err != nil || !auth.VerifyUser(sess, u, s.cfg.SecretKey) {
+		// User not found, disabled, or password changed
+		auth.ClearSession(w, s.isSecureRequest(r))
 		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
-	auth.RefreshSession(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL())
+	auth.RefreshSession(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL(), s.isSecureRequest(r))
 	return u
 }
 

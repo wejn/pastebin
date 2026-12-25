@@ -71,13 +71,6 @@ func newHarnessWithSessionTTL(t *testing.T, sessionTTLDays int) *harness {
 			{Username: "bob", PasswordHash: hash("bobpw"), IsAdmin: false},
 		},
 	}
-	cfg.UsersByName = map[string]*config.User{}
-	cfg.UsersByToken = map[string]*config.User{}
-	cfg.InboxByToken = map[string]*config.User{}
-	for i := range cfg.Users {
-		u := &cfg.Users[i]
-		cfg.UsersByName[u.Username] = u
-	}
 
 	database, err := db.Open(dbPath)
 	if err != nil {

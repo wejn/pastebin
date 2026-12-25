@@ -15,14 +15,14 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 	t.Cleanup(func() { Now = origNow })
 
 	const secret = "test-secret-key-for-auth-unit-tests"
-	user := &config.User{Username: "alice"}
+	user := &config.User{Username: "alice", PasswordHash: "$2a$10$hashone"}
 	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	Now = func() time.Time { return base }
 
-	t.Run("SetSession and GetSession respect custom TTL and expiry", func(t *testing.T) {
+	t.Run("SetSession and GetSession respect custom TTL, Secure, and expiry", func(t *testing.T) {
 		ttl := 2 * 24 * time.Hour
 		rec := httptest.NewRecorder()
-		SetSession(rec, user, secret, ttl)
+		SetSession(rec, user, secret, ttl, true)
 
 		cookies := rec.Result().Cookies()
 		if len(cookies) != 1 || cookies[0].Name != CookieName {
@@ -30,6 +30,12 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		}
 		if cookies[0].MaxAge != int(ttl.Seconds()) {
 			t.Errorf("MaxAge = %d, want %d", cookies[0].MaxAge, int(ttl.Seconds()))
+		}
+		if !cookies[0].Secure {
+			t.Errorf("expected Secure cookie when secure=true")
+		}
+		if !cookies[0].HttpOnly {
+			t.Errorf("expected HttpOnly cookie")
 		}
 
 		req := httptest.NewRequest("GET", "/", nil)
@@ -40,6 +46,23 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		}
 		if sess.Exp != base.Add(ttl).Unix() {
 			t.Errorf("Exp = %d, want %d", sess.Exp, base.Add(ttl).Unix())
+		}
+		if !VerifyUser(sess, user, secret) {
+			t.Errorf("expected VerifyUser true for matching password hash")
+		}
+
+		// Changing password hash invalidates the session
+		rotated := &config.User{Username: "alice", PasswordHash: "$2a$10$hashtwo"}
+		if VerifyUser(sess, rotated, secret) {
+			t.Errorf("expected VerifyUser false after password hash change")
+		}
+		disabled := &config.User{Username: "alice", PasswordHash: ""}
+		if VerifyUser(sess, disabled, secret) {
+			t.Errorf("expected VerifyUser false for disabled user")
+		}
+		wrongUser := &config.User{Username: "bob", PasswordHash: user.PasswordHash}
+		if VerifyUser(sess, wrongUser, secret) {
+			t.Errorf("expected VerifyUser false for wrong user")
 		}
 
 		// Right at expiry is still valid (Now().Unix() > s.Exp)
@@ -124,7 +147,7 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 	t.Run("RefreshSession and replaceSessionCookie deduplicate _pbin cookie", func(t *testing.T) {
 		ttl := 7 * 24 * time.Hour
 		rec := httptest.NewRecorder()
-		SetSession(rec, user, secret, ttl)
+		SetSession(rec, user, secret, ttl, false)
 		origCookie := rec.Result().Cookies()[0]
 
 		req := httptest.NewRequest("GET", "/", nil)
@@ -134,7 +157,7 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		Now = func() time.Time { return base.Add(time.Hour) }
 		sess := GetSession(req, secret)
 		rec2 := httptest.NewRecorder()
-		RefreshSession(rec2, user, sess, secret, ttl)
+		RefreshSession(rec2, user, sess, secret, ttl, false)
 		if len(rec2.Header().Values("Set-Cookie")) != 0 {
 			t.Errorf("expected no Set-Cookie before interval, got %v", rec2.Header().Values("Set-Cookie"))
 		}
@@ -144,8 +167,8 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		sess = GetSession(req, secret)
 		rec3 := httptest.NewRecorder()
 		http.SetCookie(rec3, &http.Cookie{Name: "pbin_theme", Value: "light", Path: "/"})
-		RefreshSession(rec3, user, sess, secret, ttl)
-		RefreshSession(rec3, user, sess, secret, ttl)
+		RefreshSession(rec3, user, sess, secret, ttl, false)
+		RefreshSession(rec3, user, sess, secret, ttl, false)
 		pbinCount := 0
 		themeCount := 0
 		for _, v := range rec3.Header().Values("Set-Cookie") {
@@ -161,7 +184,7 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		}
 
 		// ClearSession after RefreshSession removes the refreshed _pbin cookie
-		ClearSession(rec3)
+		ClearSession(rec3, false)
 		pbinCookies := 0
 		for _, c := range rec3.Result().Cookies() {
 			if c.Name == CookieName {

@@ -24,6 +24,13 @@ var Now = time.Now
 type Session struct {
 	Username string `json:"u"`
 	Exp      int64  `json:"e"`
+	Version  string `json:"v,omitempty"`
+}
+
+func passwordVersion(passwordHash, secretKey string) string {
+	mac := hmac.New(sha256.New, []byte(secretKey))
+	mac.Write([]byte("pwv:" + passwordHash))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:9])
 }
 
 func replaceSessionCookie(w http.ResponseWriter, c *http.Cookie) {
@@ -45,29 +52,45 @@ func replaceSessionCookie(w http.ResponseWriter, c *http.Cookie) {
 	http.SetCookie(w, c)
 }
 
-func SetSession(w http.ResponseWriter, user *config.User, secretKey string, ttl time.Duration) {
+func SetSession(w http.ResponseWriter, user *config.User, secretKey string, ttl time.Duration, secure bool) {
 	if ttl <= 0 {
 		ttl = DefaultSessionTTL
 	}
-	s := Session{Username: user.Username, Exp: Now().Add(ttl).Unix()}
+	s := Session{
+		Username: user.Username,
+		Exp:      Now().Add(ttl).Unix(),
+		Version:  passwordVersion(user.PasswordHash, secretKey),
+	}
 	val := sign(s, secretKey)
 	replaceSessionCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    val,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(ttl.Seconds()),
 	})
 }
 
-func ClearSession(w http.ResponseWriter) {
+func ClearSession(w http.ResponseWriter, secure bool) {
 	replaceSessionCookie(w, &http.Cookie{
-		Name:   CookieName,
-		Value:  "",
-		Path:   "/",
-		MaxAge: -1,
+		Name:     CookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
 	})
+}
+
+// VerifyUser checks that the session matches an active user whose password has not changed.
+func VerifyUser(s *Session, user *config.User, secretKey string) bool {
+	if s == nil || user == nil || user.PasswordHash == "" || s.Username != user.Username {
+		return false
+	}
+	return hmac.Equal([]byte(s.Version), []byte(passwordVersion(user.PasswordHash, secretKey)))
 }
 
 func GetSession(r *http.Request, secretKey string) *Session {
@@ -107,11 +130,11 @@ func ShouldRefresh(s *Session, ttl time.Duration) bool {
 	return remaining > 0 && remaining <= ttl-RefreshInterval(ttl)
 }
 
-func RefreshSession(w http.ResponseWriter, user *config.User, sess *Session, secretKey string, ttl time.Duration) {
+func RefreshSession(w http.ResponseWriter, user *config.User, sess *Session, secretKey string, ttl time.Duration, secure bool) {
 	if w == nil || user == nil || !ShouldRefresh(sess, ttl) {
 		return
 	}
-	SetSession(w, user, secretKey, ttl)
+	SetSession(w, user, secretKey, ttl, secure)
 }
 
 // ExtractBearer returns the raw Bearer token from the request, or "".

@@ -26,11 +26,6 @@ type Config struct {
 	SessionTTLDays int    `yaml:"session_ttl_days"`
 	SecretKey      string `yaml:"secret_key"`
 	Users          []User `yaml:"users"`
-
-	// derived
-	UsersByName   map[string]*User
-	UsersByToken  map[string]*User
-	InboxByToken  map[string]*User
 }
 
 // SessionTTL returns the configured sliding session duration, defaulting to 7 days.
@@ -71,13 +66,16 @@ func Load(path string) (*Config, error) {
 	if cfg.SecretKey == "" {
 		return nil, fmt.Errorf("secret_key is required")
 	}
+	if cfg.SecretKey == "replace-with-random-64-char-string" {
+		return nil, fmt.Errorf("secret_key must not use the example placeholder")
+	}
+	if len(cfg.SecretKey) < 32 {
+		return nil, fmt.Errorf("secret_key must be at least 32 characters")
+	}
 	if len(cfg.Users) == 0 {
 		return nil, fmt.Errorf("at least one user is required")
 	}
 
-	cfg.UsersByName = make(map[string]*User, len(cfg.Users))
-	cfg.UsersByToken = make(map[string]*User, len(cfg.Users))
-	cfg.InboxByToken = make(map[string]*User, len(cfg.Users))
 	for i := range cfg.Users {
 		u := &cfg.Users[i]
 		if u.Username == "" {
@@ -85,13 +83,6 @@ func Load(path string) (*Config, error) {
 		}
 		if u.PasswordHash == "" && u.Token == "" {
 			return nil, fmt.Errorf("user %q needs password_hash or token", u.Username)
-		}
-		cfg.UsersByName[u.Username] = u
-		if u.Token != "" {
-			cfg.UsersByToken[u.Token] = u
-		}
-		if u.InboxToken != "" {
-			cfg.InboxByToken[u.InboxToken] = u
 		}
 	}
 
