@@ -5,12 +5,22 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	_ "modernc.org/sqlite"
 )
 
 func Open(path string) (*sql.DB, error) {
+	isFile := path != "" && path != ":memory:" && !strings.HasPrefix(path, "file:")
+	if isFile {
+		if dir := filepath.Dir(path); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return nil, fmt.Errorf("create db dir: %w", err)
+			}
+		}
+	}
 	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-64000)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", path)
 	d, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -22,6 +32,14 @@ func Open(path string) (*sql.DB, error) {
 	}
 	if err := migrate(d); err != nil {
 		return nil, err
+	}
+	if isFile {
+		_ = os.Chmod(path, 0600)
+		for _, suffix := range []string{"-wal", "-shm"} {
+			if _, err := os.Stat(path + suffix); err == nil {
+				_ = os.Chmod(path+suffix, 0600)
+			}
+		}
 	}
 	return d, nil
 }
@@ -122,9 +140,12 @@ func migrate(d *sql.DB) error {
 		}
 	}
 
-	// One-time backfill: preserve legacy tombstones (password_hash IS NULL) as disabled.
+	// One-time backfill: preserve legacy tombstones (password_hash IS NULL with no active tokens) as disabled.
 	if addedDisabled {
-		if _, err := d.Exec(`UPDATE users SET disabled = 1 WHERE password_hash IS NULL`); err != nil {
+		if _, err := d.Exec(`
+			UPDATE users SET disabled = 1
+			WHERE password_hash IS NULL
+			  AND NOT EXISTS (SELECT 1 FROM tokens WHERE owner = users.username AND revoked_at IS NULL)`); err != nil {
 			return fmt.Errorf("backfill users.disabled: %w", err)
 		}
 	}

@@ -192,6 +192,13 @@ func (s *Store) ListShares(pasteID string) ([]string, error) {
 	return out, rows.Err()
 }
 
+// CountShares returns the number of users granted access to a paste.
+func (s *Store) CountShares(pasteID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM paste_shares WHERE paste_id=?`, pasteID).Scan(&n)
+	return n, err
+}
+
 // GetPublic returns a paste only if it is public (used for unauthenticated viewing).
 func (s *Store) GetPublic(id string) (*Paste, error) {
 	p, err := s.getByID(id)
@@ -311,21 +318,56 @@ func (s *Store) SetPublic(id, owner string, public bool, isAdmin bool) error {
 }
 
 func (s *Store) Delete(id, owner string, isAdmin bool) (*Paste, error) {
-	p, err := s.getByID(id)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
+	defer tx.Rollback()
+
+	var p Paste
+	var pub int
+	err = tx.QueryRow(`
+		SELECT id, owner, title, body, filename, content_type, file_path, file_size, public, expires_at, created_at, updated_at, updated_by
+		FROM pastes WHERE id=?`, id).
+		Scan(&p.ID, &p.Owner, &p.Title, &p.Body, &p.Filename, &p.ContentType,
+			&p.FilePath, &p.FileSize, &pub, &p.ExpiresAt, &p.CreatedAt, &p.UpdatedAt, &p.UpdatedBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.Public = pub == 1
 	if !isAdmin && p.Owner != owner {
 		return nil, ErrForbidden
 	}
+
 	// Grab archived revision files before the cascade drops their rows.
-	revFiles, err := s.RevisionFilePaths(id)
+	rows, err := tx.Query(`SELECT file_path FROM paste_revisions WHERE paste_id=? AND file_path IS NOT NULL`, id)
 	if err != nil {
 		return nil, err
 	}
+	var revFiles []string
+	for rows.Next() {
+		var fp string
+		if err := rows.Scan(&fp); err == nil && fp != "" {
+			revFiles = append(revFiles, fp)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
 	p.RevisionFiles = revFiles
-	_, err = s.db.Exec(`DELETE FROM pastes WHERE id=?`, id)
-	return p, err
+
+	if _, err := tx.Exec(`DELETE FROM pastes WHERE id=?`, id); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 func (s *Store) PurgeExpired() (int64, error) {
@@ -784,6 +826,13 @@ func (s *Store) RevisionFilePaths(pasteID string) ([]string, error) {
 func (s *Store) CountRevisions(pasteID string) (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM paste_revisions WHERE paste_id=?`, pasteID).Scan(&n)
+	return n, err
+}
+
+// MaxRevision returns the highest archived revision number for a paste (0 if none).
+func (s *Store) MaxRevision(pasteID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(rev), 0) FROM paste_revisions WHERE paste_id=?`, pasteID).Scan(&n)
 	return n, err
 }
 
