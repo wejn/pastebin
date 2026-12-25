@@ -145,8 +145,12 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
-	if err := r.ParseMultipartForm(min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
-		jsonErr(w, http.StatusRequestEntityTooLarge, "cannot parse request (too large?)")
+	if err := r.ParseMultipartForm(s.multipartMaxMemory()); err != nil {
+		if isMaxBytesError(err) {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
+			return
+		}
+		jsonErr(w, http.StatusBadRequest, "cannot parse request")
 		return
 	}
 	defer func() {
@@ -220,9 +224,9 @@ func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, us
 	})
 }
 
-// serveRevisionRaw handles GET /p/{id}/raw?rev=N for owners/admins: streams a
-// historical revision (archived file or text body).
-func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, user *config.User, paste *store.Paste) {
+// serveRevisionRaw handles GET /p/{id}/raw?rev=N and /p/{id}/download?rev=N for owners/admins:
+// streams a historical revision (archived file or text body).
+func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, user *config.User, paste *store.Paste, disposition string) {
 	if user == nil || (!user.IsAdmin && user.Username != paste.Owner) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -237,11 +241,22 @@ func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, user *
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:")
+	if disposition == "attachment" {
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	} else {
+		disposition = "inline"
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:")
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	if !rev.FilePath.Valid {
+		name := paste.ID + "-v" + strconv.Itoa(rev.Rev) + ".txt"
+		if rev.Filename.Valid && rev.Filename.String != "" {
+			name = rev.Filename.String
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", formatContentDisposition(disposition, name))
+		w.Header().Set("Content-Length", strconv.Itoa(len(rev.Body)))
 		io.WriteString(w, rev.Body)
 		return
 	}
@@ -255,8 +270,15 @@ func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, user *
 		return
 	}
 	defer f.Close()
+	name := filepath.Base(rev.FilePath.String)
+	if rev.Filename.Valid && rev.Filename.String != "" {
+		name = rev.Filename.String
+	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Disposition", formatContentDisposition("inline", rev.Filename.String))
+	w.Header().Set("Content-Disposition", formatContentDisposition(disposition, name))
+	if fi, err := f.Stat(); err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
+	}
 	io.Copy(w, f)
 }
 

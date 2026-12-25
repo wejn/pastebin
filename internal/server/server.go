@@ -2,8 +2,12 @@ package server
 
 import (
 	"archive/zip"
+	"bytes"
+	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -15,7 +19,9 @@ import (
 	_ "image/png"
 	"io"
 	"log"
+	"math"
 	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/netip"
@@ -28,6 +34,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/skip2/go-qrcode"
 	"github.com/wejn/pastebin/internal/auth"
@@ -43,7 +50,14 @@ const (
 	multipartMemLimit = 4 << 20
 	maxTTLDays        = 3650
 	newTokenFlashName = "_pbin_newtok"
+	maxTitleRunes     = 256
+	maxLabelRunes     = 128
+	maxLinkifyURLLen  = 2048
 )
+
+type ctxKey int
+
+const cspNonceKey ctxKey = iota
 
 type Server struct {
 	cfg               *config.Config
@@ -56,6 +70,7 @@ type Server struct {
 	loginLimiter      *rateLimiter
 	loginUserLimiter  *rateLimiter
 	inboxLimiter      *rateLimiter
+	inboxFailLimiter  *rateLimiter
 	bearerFailLimiter *rateLimiter
 	pasteLocks        [64]sync.Mutex
 	tmpls             *template.Template
@@ -84,6 +99,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		loginLimiter:      newRateLimiter(20, time.Minute, 4096),
 		loginUserLimiter:  newRateLimiter(10, time.Minute, 4096),
 		inboxLimiter:      newRateLimiter(cfg.InboxRateLimit(), time.Minute, 4096),
+		inboxFailLimiter:  newRateLimiter(30, time.Minute, 4096),
 		bearerFailLimiter: newRateLimiter(30, time.Minute, 4096),
 		logger:            log.Default(),
 	}
@@ -218,30 +234,59 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.loggingMiddleware(s.securityHeadersMiddleware(s.csrf.Handler(s.mux))).ServeHTTP(w, r)
 }
 
+func newCSPNonce() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand failed: " + err.Error())
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func cspNonce(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if v, ok := r.Context().Value(cspNonceKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nonce := newCSPNonce()
+		r = r.WithContext(context.WithValue(r.Context(), cspNonceKey, nonce))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		// same-origin still strips Referer on cross-origin requests while preserving
 		// the Origin header on same-origin form POSTs (no-referrer causes browsers
 		// to send Origin: null, breaking CrossOriginProtection on plain-HTTP hosts).
 		w.Header().Set("Referrer-Policy", "same-origin")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
 
-func redactRequestURI(uri string) string {
-	rawPath := uri
-	if q := strings.IndexByte(uri, '?'); q >= 0 {
-		rawPath = uri[:q]
-	}
-	cleaned := path.Clean("/" + rawPath)
-	lower := strings.ToLower(cleaned)
-	if strings.HasPrefix(lower, "/inbox/") || strings.Contains(strings.ToLower(uri), "/inbox/") {
+func isInboxPath(p string) bool {
+	cleaned := strings.ToLower(path.Clean("/" + p))
+	return cleaned == "/inbox" || strings.HasPrefix(cleaned, "/inbox/") || strings.Contains(cleaned, "/inbox/")
+}
+
+func redactRequestURI(decodedPath, rawURI string) string {
+	if isInboxPath(decodedPath) {
 		return "/inbox/[redacted]"
 	}
-	return uri
+	rawPath := rawURI
+	if q := strings.IndexByte(rawURI, '?'); q >= 0 {
+		rawPath = rawURI[:q]
+	}
+	if isInboxPath(rawPath) || strings.Contains(strings.ToLower(rawURI), "/inbox/") {
+		return "/inbox/[redacted]"
+	}
+	if unesc, err := url.PathUnescape(rawPath); err == nil && isInboxPath(unesc) {
+		return "/inbox/[redacted]"
+	}
+	return rawURI
 }
 
 func formatContentDisposition(dispType, name string) string {
@@ -316,7 +361,7 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 		}
 		s.logger.Printf("%s %s %d %s %s",
 			r.Method,
-			redactRequestURI(r.URL.RequestURI()),
+			redactRequestURI(r.URL.Path, r.URL.RequestURI()),
 			status,
 			time.Since(start).Round(time.Millisecond),
 			r.RemoteAddr,
@@ -378,40 +423,45 @@ func (s *Server) isSecureRequest(r *http.Request) bool {
 // Always reads from DB so password/admin/disable changes take effect immediately.
 // When authenticated via session cookie, refreshes the cookie if due.
 func (s *Server) resolveUser(w http.ResponseWriter, r *http.Request) *config.User {
-	u, _ := s.resolveUserWithStatus(w, r)
+	u, _, _ := s.resolveAuth(w, r)
 	return u
 }
 
-// resolveUserWithStatus returns (user, bearerThrottled).
-func (s *Server) resolveUserWithStatus(w http.ResponseWriter, r *http.Request) (*config.User, bool) {
+// resolveAuth returns (user, apiTokenID, bearerThrottled).
+// Bearer auth and session cookie auth are mutually exclusive: if an
+// Authorization: Bearer header is present and fails validation, this returns
+// (nil, nil, ...) immediately without falling through to cookies.
+func (s *Server) resolveAuth(w http.ResponseWriter, r *http.Request) (*config.User, *int64, bool) {
 	if raw := auth.ExtractBearer(r); raw != "" {
-		ip := s.clientIP(r)
-		if !s.bearerFailLimiter.check(ip) {
-			return nil, true
+		ipKey := rateLimitKey(s.clientIP(r))
+		if !s.bearerFailLimiter.check(ipKey) {
+			return nil, nil, true
 		}
 		if tok, err := s.tokens.Lookup(raw); err == nil && tok.Kind == store.TokenKindAPI {
 			if u, err := s.users.Get(tok.Owner); err == nil && !u.Disabled {
-				return u, false
+				id := tok.ID
+				return u, &id, false
 			}
 		}
-		s.bearerFailLimiter.record(ip)
+		s.bearerFailLimiter.record(ipKey)
+		return nil, nil, false
 	}
 	sess := auth.GetSession(r, s.cfg.SecretKey)
 	if sess == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	if !auth.IsWithinMaxAge(sess, s.cfg.SessionMaxAge()) {
-		return nil, false
+		return nil, nil, false
 	}
 	if revoked, err := s.users.IsSessionRevoked(sess.Jti); err != nil || revoked {
-		return nil, false
+		return nil, nil, false
 	}
 	u, err := s.users.Get(sess.Username)
 	if err != nil || !auth.VerifyUser(sess, u, s.cfg.SecretKey) {
-		return nil, false
+		return nil, nil, false
 	}
 	auth.RefreshSessionWithMaxAge(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL(), s.cfg.SessionMaxAge(), s.isSecureRequest(r))
-	return u, false
+	return u, nil, false
 }
 
 // getPasteWithUser fetches a paste and returns the resolved user (may be nil).
@@ -450,13 +500,20 @@ func (s *Server) getOwnedPaste(id string, user *config.User) (*store.Paste, erro
 
 // inboxPage renders a public upload form for a given inbox token.
 func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
+	ipKey := rateLimitKey(s.clientIP(r))
+	if !s.inboxFailLimiter.check(ipKey) {
+		http.Error(w, "too many attempts, try again later", http.StatusTooManyRequests)
+		return
+	}
 	raw := r.PathValue("token")
 	tok, err := s.tokens.Lookup(raw)
 	if err != nil || tok.Kind != store.TokenKindInbox {
+		s.inboxFailLimiter.record(ipKey)
 		http.Error(w, "invalid inbox token", http.StatusNotFound)
 		return
 	}
 	if u, err := s.users.Get(tok.Owner); err != nil || u.Disabled {
+		s.inboxFailLimiter.record(ipKey)
 		http.Error(w, "invalid inbox token", http.StatusNotFound)
 		return
 	}
@@ -464,6 +521,7 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "inbox.html", map[string]interface{}{
 		"Token":    raw,
 		"Username": tok.Owner,
+		"Nonce":    cspNonce(r),
 	})
 }
 
@@ -479,9 +537,18 @@ func (s *Server) limitBody(w http.ResponseWriter, r *http.Request, maxBytes int6
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 }
 
+func (s *Server) multipartMaxMemory() int64 {
+	const goNonFileOverhead = 10 << 20
+	need := s.cfg.MaxFileSize - goNonFileOverhead + 64*1024
+	if need > multipartMemLimit {
+		return need
+	}
+	return min(s.cfg.MaxFileSize+1024, multipartMemLimit)
+}
+
 func isMaxBytesError(err error) bool {
 	var mbe *http.MaxBytesError
-	return errors.As(err, &mbe)
+	return errors.As(err, &mbe) || errors.Is(err, multipart.ErrMessageTooLarge)
 }
 
 func safeExt(filename string) string {
@@ -522,7 +589,7 @@ func parseFormOrMultipart(r *http.Request, maxMem int64) error {
 }
 
 func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
-	if !s.inboxLimiter.allow(s.clientIP(r)) {
+	if !s.inboxLimiter.allow(rateLimitKey(s.clientIP(r))) {
 		jsonErr(w, http.StatusTooManyRequests, "too many inbox uploads, try again later")
 		return
 	}
@@ -539,7 +606,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
-	if err := parseFormOrMultipart(r, min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
+	if err := parseFormOrMultipart(r, s.multipartMaxMemory()); err != nil {
 		if isMaxBytesError(err) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
 			return
@@ -552,6 +619,12 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			r.MultipartForm.RemoveAll()
 		}
 	}()
+
+	title := strings.TrimSpace(r.FormValue("title"))
+	if utf8.RuneCountInString(title) > maxTitleRunes {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
+		return
+	}
 
 	ttlDays, ok := parseTTLDays(r.FormValue("ttl_days"))
 	if !ok {
@@ -657,7 +730,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 	p := store.CreateParams{
 		ID:            pasteID,
 		Owner:         owner,
-		Title:         strings.TrimSpace(r.FormValue("title")),
+		Title:         title,
 		Filename:      filename,
 		ContentType:   contentType,
 		FilePath:      filePath,
@@ -680,12 +753,12 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 // ---- API -------------------------------------------------------------------
 
 func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
-	user := s.requireBearer(w, r)
+	user, tokenID := s.requireBearerWithToken(w, r)
 	if user == nil {
 		return
 	}
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
-	if err := parseFormOrMultipart(r, min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
+	if err := parseFormOrMultipart(r, s.multipartMaxMemory()); err != nil {
 		if isMaxBytesError(err) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
 			return
@@ -698,6 +771,12 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			r.MultipartForm.RemoveAll()
 		}
 	}()
+
+	title := strings.TrimSpace(r.FormValue("title"))
+	if utf8.RuneCountInString(title) > maxTitleRunes {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
+		return
+	}
 
 	ttlDays, ok := parseTTLDays(r.FormValue("ttl_days"))
 	if !ok {
@@ -803,20 +882,15 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := store.CreateParams{
-		ID:          pasteID,
-		Owner:       user.Username,
-		Title:       strings.TrimSpace(r.FormValue("title")),
-		Filename:    filename,
-		ContentType: contentType,
-		FilePath:    filePath,
-		FileSize:    fileSize,
-		Public:      truthy(r.FormValue("public")),
-	}
-	// Attribute to the token used, if any (bearer token uploads only — session uploads have no token)
-	if raw := auth.ExtractBearer(r); raw != "" {
-		if tok, err := s.tokens.Lookup(raw); err == nil {
-			p.SourceTokenID = &tok.ID
-		}
+		ID:            pasteID,
+		Owner:         user.Username,
+		Title:         title,
+		Filename:      filename,
+		ContentType:   contentType,
+		FilePath:      filePath,
+		FileSize:      fileSize,
+		Public:        truthy(r.FormValue("public")),
+		SourceTokenID: tokenID,
 	}
 	if ttlDays > 0 {
 		p.ExpiresAt = time.Now().Add(time.Duration(ttlDays) * 24 * time.Hour)
@@ -844,7 +918,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
-	if err := parseFormOrMultipart(r, min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
+	if err := parseFormOrMultipart(r, s.multipartMaxMemory()); err != nil {
 		if isMaxBytesError(err) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
 			return
@@ -873,6 +947,10 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		newTitle := paste.Title.String
 		if hasTitle {
 			newTitle = strings.TrimSpace(titleVal)
+			if utf8.RuneCountInString(newTitle) > maxTitleRunes {
+				jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
+				return
+			}
 		}
 
 		newFilename := paste.Filename.String
@@ -884,11 +962,13 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 					jsonErr(w, http.StatusBadRequest, "invalid filename")
 					return
 				}
-				// Guard against turning a binary paste into a falsely-detected text paste.
-				hypothetical := *paste
-				hypothetical.Filename = sql.NullString{String: clean, Valid: true}
-				if isEditableText(&hypothetical) {
-					jsonErr(w, http.StatusUnprocessableEntity, "cannot rename binary paste to a text filename")
+				// Guard against turning a binary or image paste into a falsely-detected text/markdown/zip paste.
+				if isTextExtension(clean) || isMarkdownPaste(clean, "") || detectHlLang(clean, "") != "" {
+					jsonErr(w, http.StatusUnprocessableEntity, "cannot rename non-text paste to a text filename")
+					return
+				}
+				if !isZipFile(paste.ContentType, paste.Filename) && isZipFile(sql.NullString{}, sql.NullString{String: clean, Valid: true}) {
+					jsonErr(w, http.StatusUnprocessableEntity, "cannot rename non-zip paste to a zip filename")
 					return
 				}
 				newFilename = clean
@@ -897,12 +977,12 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 
 		changed := newTitle != paste.Title.String || newFilename != paste.Filename.String
 		if !changed {
-			revCount, _ := s.store.CountRevisions(id)
+			maxRev, _ := s.store.MaxRevision(id)
 			jsonOK(w, map[string]interface{}{
 				"ok":      true,
 				"id":      paste.ID,
 				"changed": false,
-				"rev":     revCount + 1,
+				"rev":     maxRev + 1,
 				"url":     s.baseURL(r) + "/p/" + paste.ID,
 			})
 			return
@@ -955,6 +1035,10 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 	newTitle := paste.Title.String
 	if titleVal, ok := postFormField(r, "title"); ok {
 		newTitle = strings.TrimSpace(titleVal)
+		if utf8.RuneCountInString(newTitle) > maxTitleRunes {
+			jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
+			return
+		}
 	}
 
 	newFilename := paste.Filename.String
@@ -982,24 +1066,29 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 
 	changed := newBody != curBody || newTitle != paste.Title.String || newFilename != paste.Filename.String
 	if !changed {
-		revCount, _ := s.store.CountRevisions(id)
+		maxRev, _ := s.store.MaxRevision(id)
 		jsonOK(w, map[string]interface{}{
 			"ok":      true,
 			"id":      paste.ID,
 			"changed": false,
-			"rev":     revCount + 1,
+			"rev":     maxRev + 1,
 			"url":     s.baseURL(r) + "/p/" + paste.ID,
 		})
 		return
 	}
 
 	var legacyBody *string
+	var newFilePath *string
+	var oldFilePath string
 	if paste.FilePath.Valid {
 		if newBody != curBody {
-			if err := writeFileAtomic(paste.FilePath.String, []byte(newBody)); err != nil {
+			oldFilePath = paste.FilePath.String
+			newPath := filepath.Join(filepath.Dir(oldFilePath), paste.ID+".edit-"+newID()+filepath.Ext(oldFilePath))
+			if err := writeFileAtomic(newPath, []byte(newBody)); err != nil {
 				jsonErr(w, http.StatusInternalServerError, "cannot write file")
 				return
 			}
+			newFilePath = &newPath
 		}
 	} else {
 		b := newBody
@@ -1013,6 +1102,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		ContentType:  newCT,
 		FileSize:     int64(len(newBody)),
 		Body:         legacyBody,
+		FilePath:     newFilePath,
 		PrevBody:     curBody,
 		EditedBy:     user.Username,
 		SaveRevision: true,
@@ -1020,11 +1110,14 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		PrunedFiles:  &pruned,
 	})
 	if err != nil {
-		if paste.FilePath.Valid && newBody != curBody {
-			_ = writeFileAtomic(paste.FilePath.String, []byte(curBody))
+		if newFilePath != nil {
+			os.Remove(*newFilePath)
 		}
 		jsonErr(w, storeStatus(err), err.Error())
 		return
+	}
+	if oldFilePath != "" {
+		os.Remove(oldFilePath)
 	}
 	for _, rf := range pruned {
 		os.Remove(rf)
@@ -1187,12 +1280,17 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var legacyBody *string
+	var newFilePath *string
+	var oldFilePath string
 	if paste.FilePath.Valid {
 		if rev.Body != curBody {
-			if err := writeFileAtomic(paste.FilePath.String, []byte(rev.Body)); err != nil {
+			oldFilePath = paste.FilePath.String
+			newPath := filepath.Join(filepath.Dir(oldFilePath), paste.ID+".edit-"+newID()+filepath.Ext(oldFilePath))
+			if err := writeFileAtomic(newPath, []byte(rev.Body)); err != nil {
 				jsonErr(w, http.StatusInternalServerError, "cannot write file")
 				return
 			}
+			newFilePath = &newPath
 		}
 	} else {
 		b := rev.Body
@@ -1206,6 +1304,7 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		ContentType:  rev.ContentType.String,
 		FileSize:     int64(len(rev.Body)),
 		Body:         legacyBody,
+		FilePath:     newFilePath,
 		PrevBody:     curBody,
 		EditedBy:     user.Username,
 		SaveRevision: true,
@@ -1213,11 +1312,14 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		PrunedFiles:  &pruned,
 	})
 	if err != nil {
-		if paste.FilePath.Valid && rev.Body != curBody {
-			_ = writeFileAtomic(paste.FilePath.String, []byte(curBody))
+		if newFilePath != nil {
+			os.Remove(*newFilePath)
 		}
 		jsonErr(w, storeStatus(err), err.Error())
 		return
+	}
+	if oldFilePath != "" {
+		os.Remove(oldFilePath)
 	}
 	for _, rf := range pruned {
 		os.Remove(rf)
@@ -1253,11 +1355,13 @@ func (s *Server) apiShareAdd(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "unknown user")
 		return
 	}
-	if err := s.store.AddShare(r.PathValue("id"), user.Username, grantee, user.IsAdmin); err != nil {
+	pasteID := r.PathValue("id")
+	if err := s.store.AddShare(pasteID, user.Username, grantee, user.IsAdmin); err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
-	jsonOK(w, map[string]bool{"ok": true})
+	cnt, _ := s.store.CountShares(pasteID)
+	jsonOK(w, map[string]interface{}{"ok": true, "share_count": cnt})
 }
 
 func (s *Server) apiShareRemove(w http.ResponseWriter, r *http.Request) {
@@ -1265,11 +1369,13 @@ func (s *Server) apiShareRemove(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	if err := s.store.RemoveShare(r.PathValue("id"), user.Username, r.PathValue("username"), user.IsAdmin); err != nil {
+	pasteID := r.PathValue("id")
+	if err := s.store.RemoveShare(pasteID, user.Username, r.PathValue("username"), user.IsAdmin); err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
-	jsonOK(w, map[string]bool{"ok": true})
+	cnt, _ := s.store.CountShares(pasteID)
+	jsonOK(w, map[string]interface{}{"ok": true, "share_count": cnt})
 }
 
 func (s *Server) apiShareList(w http.ResponseWriter, r *http.Request) {
@@ -1321,18 +1427,20 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		RevisionCount  int
 		CurrentRev     int
 		ViewingRev     int // 0 = latest
+		PrevRev        int // highest retained revision < ViewingRev, 0 if none
 		ViewingRevMeta *store.Revision
 		Revisions      []store.RevisionMeta
 		DiffText       string
 		DiffFromLabel  string
 		DiffToLabel    string
 		DiffTooLarge   bool
+		Nonce          string
 		// Image preview / annotation
 		IsImage         bool   // raster image paste: no text diffs, show preview
 		IsEditableImage bool   // annotator can open it (owner/admin, latest only)
 		ImageSrc        string // URL for <img> preview (raw or ?rev=N)
 	}
-	view := pasteView{Paste: paste}
+	view := pasteView{Paste: paste, Nonce: cspNonce(r)}
 
 	if user != nil && (user.Username == paste.Owner || user.IsAdmin) {
 		view.IsOwner = true
@@ -1386,7 +1494,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			paste.IsZipListing = true
 		} else {
 			looksLikeText := isTextContent(paste.ContentType)
-			if !looksLikeText && paste.Filename.Valid {
+			if !looksLikeText && paste.Filename.Valid && canPromoteTextExtension(paste.ContentType) {
 				looksLikeText = isTextExtension(paste.Filename.String)
 			}
 			if looksLikeText {
@@ -1460,6 +1568,12 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			}
 			view.ViewingRev = revNum
 			view.ViewingRevMeta = rev
+			for _, rm := range view.Revisions {
+				if rm.Rev < revNum {
+					view.PrevRev = rm.Rev
+					break
+				}
+			}
 			paste.Title = rev.Title
 			paste.Filename = rev.Filename
 			paste.ContentType = rev.ContentType
@@ -1496,14 +1610,14 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		var fromLabel, toLabel, fromText, toText string
 		tooLarge := false
 		if view.ViewingRev > 0 {
-			if diffMode == "latest" || view.ViewingRev == 1 {
+			if diffMode == "latest" || view.PrevRev == 0 {
 				fromLabel = fmt.Sprintf("rev %d", view.ViewingRev)
 				toLabel = fmt.Sprintf("rev %d (latest)", view.CurrentRev)
 				fromText = view.ViewingRevMeta.Body
 				toText = latestBody
 				tooLarge = revTooLarge || latestTooLarge
 			} else {
-				prevRev, err := s.store.GetRevision(id, view.ViewingRev-1)
+				prevRev, err := s.store.GetRevision(id, view.PrevRev)
 				if err != nil {
 					http.Error(w, err.Error(), storeStatus(err))
 					return
@@ -1547,7 +1661,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 				view.ViewMode = "rendered"
 				view.MarkdownHTML = renderMarkdown(paste.FileContent.String)
 				// Defense-in-depth alongside bluemonday stripping: block any remote image loads.
-				w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+				w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'nonce-"+view.Nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 			}
 		} else if u, suffix, ok := extractLeadingURL(paste.FileContent.String); ok {
 			view.IsURL = true
@@ -1572,7 +1686,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Has("rev") {
-		s.serveRevisionRaw(w, r, user, paste)
+		s.serveRevisionRaw(w, r, user, paste, "inline")
 		return
 	}
 	if !paste.Public {
@@ -1580,21 +1694,22 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Text body takes priority (legacy body-column pastes)
-	if paste.Body.Valid && paste.Body.String != "" {
+	if !paste.FilePath.Valid && paste.Body.Valid {
 		data := []byte(paste.Body.String)
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		safeTitle := sanitizeFilename(paste.Title.String)
 		if isPrintableText(paste.Body.String) {
 			name := paste.ID + ".txt"
-			if paste.Title.Valid && paste.Title.String != "" {
-				name = paste.Title.String + ".txt"
+			if safeTitle != "" {
+				name = safeTitle + ".txt"
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("Content-Disposition", formatContentDisposition("inline", name))
 		} else {
 			name := paste.ID + ".bin"
-			if paste.Title.Valid && paste.Title.String != "" {
-				name = paste.Title.String + ".bin"
+			if safeTitle != "" {
+				name = safeTitle + ".bin"
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("Content-Disposition", formatContentDisposition("attachment", name))
@@ -1626,19 +1741,20 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 
 		looksLikeBinary := isBinaryType(ct)
 		// A text extension (e.g. .rb, .go) can promote an otherwise-unknown type
-		// to inline. Track whether that override happened so we can normalise the
-		// content-type to text/plain for those cases.
+		// (but never application/octet-stream or known binary types) to inline.
 		extensionOverride := false
-		if looksLikeBinary && paste.Filename.Valid && isTextExtension(paste.Filename.String) {
+		if looksLikeBinary && paste.Filename.Valid && canPromoteTextExtension(paste.ContentType) && isTextExtension(paste.Filename.String) {
 			looksLikeBinary = false
 			extensionOverride = true
 		}
 
 		// Known browser-renderable types keep their real content-type (PDF, JSON,
-		// audio/*, video/*, …). Only unknown types promoted to inline by a text
-		// extension get normalised to text/plain.
+		// audio/*, video/*, image/svg+xml, …). HTML/XHTML are normalized to text/plain
+		// so uploaded HTML cannot trigger phishing pages or meta-refresh redirects.
+		// Unknown text-like types promoted by extension also normalize to text/plain.
 		serveCT := ct
-		if extensionOverride {
+		base := baseCT(ct)
+		if extensionOverride || base == "text/html" || base == "application/xhtml+xml" {
 			serveCT = "text/plain; charset=utf-8"
 		}
 		w.Header().Set("Content-Type", serveCT)
@@ -1648,8 +1764,8 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Disposition", formatContentDisposition("inline", name))
 		}
 
-		if paste.FileSize.Valid {
-			w.Header().Set("Content-Length", strconv.FormatInt(paste.FileSize.Int64, 10))
+		if fi, err := f.Stat(); err == nil {
+			w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
 		}
 		io.Copy(w, f)
 		return
@@ -1660,9 +1776,13 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 
 // pasteDownload forces a file download with Content-Disposition: attachment.
 func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
-	paste, err := s.getPaste(r.PathValue("id"), w, r)
+	paste, user, err := s.getPasteWithUser(r.PathValue("id"), w, r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
+		return
+	}
+	if r.URL.Query().Has("rev") {
+		s.serveRevisionRaw(w, r, user, paste, "attachment")
 		return
 	}
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
@@ -1673,19 +1793,20 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 
 	if !paste.FilePath.Valid {
 		// Legacy: body-column paste
-		if paste.Body.Valid && paste.Body.String != "" {
+		if paste.Body.Valid {
 			data := []byte(paste.Body.String)
+			safeTitle := sanitizeFilename(paste.Title.String)
 			if isPrintableText(paste.Body.String) {
 				name := paste.ID + ".txt"
-				if paste.Title.Valid && paste.Title.String != "" {
-					name = paste.Title.String + ".txt"
+				if safeTitle != "" {
+					name = safeTitle + ".txt"
 				}
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.Header().Set("Content-Disposition", formatContentDisposition("attachment", name))
 			} else {
 				name := paste.ID + ".bin"
-				if paste.Title.Valid && paste.Title.String != "" {
-					name = paste.Title.String + ".bin"
+				if safeTitle != "" {
+					name = safeTitle + ".bin"
 				}
 				w.Header().Set("Content-Type", "application/octet-stream")
 				w.Header().Set("Content-Disposition", formatContentDisposition("attachment", name))
@@ -1716,8 +1837,8 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", name))
-	if paste.FileSize.Valid {
-		w.Header().Set("Content-Length", strconv.FormatInt(paste.FileSize.Int64, 10))
+	if fi, err := f.Stat(); err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
 	}
 	io.Copy(w, f)
 }
@@ -1767,7 +1888,7 @@ func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
 func (s *Server) adminLoginPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	s.render(w, "login.html", map[string]string{"Error": ""})
+	s.render(w, "login.html", map[string]interface{}{"Error": "", "Nonce": cspNonce(r)})
 }
 
 var (
@@ -1809,8 +1930,6 @@ func (l *rateLimiter) pruneLocked(now, cutoff time.Time) {
 		return
 	}
 	l.lastSweep = now
-	var oldestKey string
-	var oldestTime time.Time
 	for k, ts := range l.attempts {
 		kept := ts[:0]
 		for _, t := range ts {
@@ -1822,14 +1941,37 @@ func (l *rateLimiter) pruneLocked(now, cutoff time.Time) {
 			delete(l.attempts, k)
 		} else {
 			l.attempts[k] = kept
-			if oldestKey == "" || kept[len(kept)-1].Before(oldestTime) {
-				oldestKey = k
-				oldestTime = kept[len(kept)-1]
-			}
 		}
 	}
-	if len(l.attempts) >= l.maxKeys && oldestKey != "" {
-		delete(l.attempts, oldestKey)
+	if len(l.attempts) < l.maxKeys {
+		return
+	}
+	// Evict a batch of the lowest-count (tie-break: oldest last-attempt) entries
+	// so key flooding cannot flush high-count offenders or pin the map at maxKeys.
+	evict := l.maxKeys / 8
+	if evict < 1 {
+		evict = 1
+	}
+	type entry struct {
+		key   string
+		count int
+		last  time.Time
+	}
+	entries := make([]entry, 0, len(l.attempts))
+	for k, ts := range l.attempts {
+		entries = append(entries, entry{key: k, count: len(ts), last: ts[len(ts)-1]})
+	}
+	// Partial selection via simple sort (runs only when map hits maxKeys).
+	for i := 0; i < evict && i < len(entries); i++ {
+		best := i
+		for j := i + 1; j < len(entries); j++ {
+			if entries[j].count < entries[best].count ||
+				(entries[j].count == entries[best].count && entries[j].last.Before(entries[best].last)) {
+				best = j
+			}
+		}
+		entries[i], entries[best] = entries[best], entries[i]
+		delete(l.attempts, entries[i].key)
 	}
 }
 
@@ -1893,74 +2035,91 @@ func (l *rateLimiter) allow(key string) bool {
 	return true
 }
 
+func rateLimitKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
 func (s *Server) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	if s.isTrustedProxy(r.RemoteAddr) {
-		if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); xr != "" {
-			if _, err := netip.ParseAddr(xr); err == nil {
-				return xr
-			}
-		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.Split(xff, ",")
 			for i := len(parts) - 1; i >= 0; i-- {
 				cand := strings.TrimSpace(parts[i])
 				if addr, err := netip.ParseAddr(cand); err == nil {
+					addr = addr.Unmap()
 					if !s.isTrustedProxy(addr.String()) {
-						return cand
+						return addr.String()
 					}
 				}
 			}
 		}
+		if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); xr != "" {
+			if addr, err := netip.ParseAddr(xr); err == nil {
+				return addr.Unmap().String()
+			}
+		}
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().String()
 	}
 	return host
 }
 
 func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	if !s.loginLimiter.allow(s.clientIP(r)) {
+	ipKey := rateLimitKey(s.clientIP(r))
+	if !s.loginLimiter.allow(ipKey) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusTooManyRequests)
-		s.render(w, "login.html", map[string]string{"Error": "too many login attempts, try again later"})
+		s.render(w, "login.html", map[string]interface{}{"Error": "too many login attempts, try again later", "Nonce": cspNonce(r)})
 		return
 	}
 	s.limitBody(w, r, 64*1024)
 	if err := r.ParseForm(); err != nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusBadRequest)
-		s.render(w, "login.html", map[string]string{"Error": "invalid request"})
+		s.render(w, "login.html", map[string]interface{}{"Error": "invalid request", "Nonce": cspNonce(r)})
 		return
 	}
 	username := r.FormValue("username")
 	password := r.FormValue("password")
 
-	lowerUser := strings.ToLower(username)
-	if username != "" && !s.loginUserLimiter.check(lowerUser) {
+	userIPKey := strings.ToLower(username) + "|" + ipKey
+	if username != "" && !s.loginUserLimiter.check(userIPKey) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusTooManyRequests)
-		s.render(w, "login.html", map[string]string{"Error": "too many login attempts, try again later"})
+		s.render(w, "login.html", map[string]interface{}{"Error": "too many login attempts, try again later", "Nonce": cspNonce(r)})
 		return
 	}
 
 	u, err := s.users.Get(username)
 	if err != nil || u.Disabled || u.PasswordHash == "" {
 		if username != "" {
-			s.loginUserLimiter.record(lowerUser)
+			s.loginUserLimiter.record(userIPKey)
 		}
 		_ = bcrypt.CompareHashAndPassword(getDummyPasswordHash(), []byte(password))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
-		s.render(w, "login.html", map[string]string{"Error": "invalid credentials"})
+		s.render(w, "login.html", map[string]interface{}{"Error": "invalid credentials", "Nonce": cspNonce(r)})
 		return
 	}
 	if !u.CheckPassword(password) {
-		s.loginUserLimiter.record(lowerUser)
+		s.loginUserLimiter.record(userIPKey)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
-		s.render(w, "login.html", map[string]string{"Error": "invalid credentials"})
+		s.render(w, "login.html", map[string]interface{}{"Error": "invalid credentials", "Nonce": cspNonce(r)})
 		return
 	}
 	auth.SetSession(w, u, s.cfg.SecretKey, s.cfg.SessionTTL(), s.isSecureRequest(r))
@@ -1969,29 +2128,39 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
 	if sess := auth.GetSession(r, s.cfg.SecretKey); sess != nil && sess.Jti != "" {
-		_ = s.users.RevokeSession(sess.Jti, sess.Exp)
+		revokeUntil := sess.Exp
+		if sess.Iat > 0 {
+			if absExp := sess.Iat + int64(s.cfg.SessionMaxAge().Seconds()); absExp > revokeUntil {
+				revokeUntil = absExp
+			}
+		}
+		_ = s.users.RevokeSession(sess.Jti, revokeUntil)
 	}
 	auth.ClearSession(w, s.isSecureRequest(r))
 	http.Redirect(w, r, "/admin/login", http.StatusFound)
 }
 
 const (
-	loadAllLimit    = 500
-	urlProbeInitial = 4096
-	urlProbeMax     = 64 * 1024
+	loadAllLimit = 500
+	urlProbeMax  = maxLinkifyURLLen + 1
 )
 
 // extractLeadingURL returns the leading whitespace-delimited http:// or https://
-// URL token and any remaining suffix from s.
+// URL token and any remaining suffix from s (up to maxLinkifyURLLen bytes).
 func extractLeadingURL(s string) (url, suffix string, ok bool) {
 	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
 		return "", "", false
 	}
+	var u, rest string
 	if i := strings.IndexAny(s, " \t\n\r"); i == -1 {
-		return s, "", true
+		u = s
 	} else {
-		return s[:i], s[i:], true
+		u, rest = s[:i], s[i:]
 	}
+	if len(u) > maxLinkifyURLLen {
+		return "", "", false
+	}
+	return u, rest, true
 }
 
 type adminPasteRow struct {
@@ -2035,7 +2204,7 @@ func detectPasteRowURL(p store.PasteRow) string {
 			return ""
 		}
 		looksLikeText := isTextContent(p.ContentType)
-		if !looksLikeText && p.Filename.Valid {
+		if !looksLikeText && p.Filename.Valid && canPromoteTextExtension(p.ContentType) {
 			looksLikeText = isTextExtension(p.Filename.String)
 		}
 		if !looksLikeText {
@@ -2054,21 +2223,18 @@ func detectPasteRowURL(p store.PasteRow) string {
 		}
 		defer f.Close()
 
-		buf := make([]byte, urlProbeInitial)
+		buf := make([]byte, urlProbeMax)
 		n, err := io.ReadFull(f, buf)
 		if n == 0 {
 			return ""
 		}
-		s := string(buf[:n])
-		u, _, ok := extractLeadingURL(s)
+		u, _, ok := extractLeadingURL(string(buf[:n]))
 		if !ok {
 			return ""
 		}
-		if len(u) < n || err == io.EOF || err == io.ErrUnexpectedEOF {
-			return u
+		if len(u) == n && err == nil {
+			return ""
 		}
-		rest, _ := io.ReadAll(io.LimitReader(f, urlProbeMax-urlProbeInitial))
-		u, _, _ = extractLeadingURL(s + string(rest))
 		return u
 	}
 	if p.Body.Valid && p.Body.String != "" {
@@ -2119,6 +2285,7 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 			"Tokens":     userTokens,
 			"BaseURL":    s.baseURL(r),
 			"Users":      allUsers,
+			"Nonce":      cspNonce(r),
 		})
 		return
 	}
@@ -2159,6 +2326,7 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 		"Tokens":     userTokens,
 		"BaseURL":    s.baseURL(r),
 		"Users":      allUsers,
+		"Nonce":      cspNonce(r),
 	})
 }
 
@@ -2288,6 +2456,7 @@ func (s *Server) adminSharePage(w http.ResponseWriter, r *http.Request) {
 		"Paste":      p,
 		"Shares":     shares,
 		"Candidates": candidates,
+		"Nonce":      cspNonce(r),
 	})
 }
 
@@ -2359,6 +2528,7 @@ func (s *Server) adminTokensPage(w http.ResponseWriter, r *http.Request) {
 		"Users":    dbUsers,
 		"NewToken": newToken,
 		"BaseURL":  s.baseURL(r),
+		"Nonce":    cspNonce(r),
 	})
 }
 
@@ -2391,6 +2561,10 @@ func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	label := strings.TrimSpace(r.FormValue("label"))
+	if utf8.RuneCountInString(label) > maxLabelRunes {
+		http.Error(w, fmt.Sprintf("label too long (max %d characters)", maxLabelRunes), http.StatusBadRequest)
+		return
+	}
 	var expiresAt *time.Time
 	if exp := strings.TrimSpace(r.FormValue("expires_at")); exp != "" {
 		t, err := time.Parse("2006-01-02", exp)
@@ -2461,6 +2635,7 @@ func (s *Server) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 			"User":        user,
 			"Users":       users,
 			"CreateError": msg,
+			"Nonce":       cspNonce(r),
 		})
 	}
 
@@ -2497,6 +2672,7 @@ func (s *Server) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 				"User":        user,
 				"Users":       users,
 				"CreateError": "db error",
+				"Nonce":       cspNonce(r),
 			})
 		}
 		return
@@ -2522,6 +2698,7 @@ func (s *Server) adminUsersPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "users.html", map[string]interface{}{
 		"User":  user,
 		"Users": users,
+		"Nonce": cspNonce(r),
 	})
 }
 
@@ -2648,6 +2825,7 @@ func (s *Server) renderUsersOrProfile(w http.ResponseWriter, r *http.Request, us
 			"Users":       users,
 			"Error":       errMsg,
 			"ErrorTarget": target,
+			"Nonce":       cspNonce(r),
 		})
 	} else {
 		var userTokens []store.Token
@@ -2663,6 +2841,7 @@ func (s *Server) renderUsersOrProfile(w http.ResponseWriter, r *http.Request, us
 			"Users":   dbUsers,
 			"BaseURL": s.baseURL(r),
 			"Error":   errMsg,
+			"Nonce":   cspNonce(r),
 		})
 	}
 }
@@ -2696,16 +2875,21 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.
 }
 
 func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) *config.User {
-	u, throttled := s.resolveUserWithStatus(w, r)
+	u, _ := s.requireBearerWithToken(w, r)
+	return u
+}
+
+func (s *Server) requireBearerWithToken(w http.ResponseWriter, r *http.Request) (*config.User, *int64) {
+	u, tokenID, throttled := s.resolveAuth(w, r)
 	if u != nil {
-		return u
+		return u, tokenID
 	}
 	if throttled {
 		jsonErr(w, http.StatusTooManyRequests, "too many failed auth attempts, try again later")
-		return nil
+		return nil, nil
 	}
 	jsonErr(w, http.StatusUnauthorized, "unauthorized")
-	return nil
+	return nil, nil
 }
 
 // ---- Misc helpers ----------------------------------------------------------
@@ -2766,14 +2950,18 @@ func resolveContentType(ct, filename, filePath string) string {
 		}
 	}
 
-	var buf [512]byte
+	var buf [8192]byte
 	n := 0
 	if f, err := os.Open(filePath); err == nil {
-		n, _ = f.Read(buf[:])
+		n, _ = io.ReadFull(f, buf[:])
 		f.Close()
 	}
 	printable := n == 0 || isPrintableText(string(buf[:n]))
-	sniffed := baseCT(http.DetectContentType(buf[:n]))
+	sniffN := n
+	if sniffN > 512 {
+		sniffN = 512
+	}
+	sniffed := baseCT(http.DetectContentType(buf[:sniffN]))
 
 	formatWithCharset := func(mt string) string {
 		if charset != "" && strings.HasPrefix(mt, "text/") {
@@ -2809,8 +2997,14 @@ func resolveContentType(ct, filename, filePath string) string {
 			if ext == ".md" || ext == ".markdown" {
 				return "text/markdown; charset=utf-8"
 			}
-			if guessed := mime.TypeByExtension(ext); guessed != "" && guessed != "application/octet-stream" {
-				return guessed
+			if guessed := mime.TypeByExtension(ext); guessed != "" {
+				gmt := baseCT(guessed)
+				if gmt != "" && gmt != "application/octet-stream" &&
+					(isTextContent(sql.NullString{String: gmt, Valid: true}) ||
+						gmt == "image/svg+xml" ||
+						(isImageContent(gmt) && func() bool { _, err := probeImage(filePath); return err == nil }())) {
+					return guessed
+				}
 			}
 		}
 		return "text/plain; charset=utf-8"
@@ -2914,23 +3108,69 @@ func isZipFile(ct sql.NullString, filename sql.NullString) bool {
 	return false
 }
 
+const (
+	maxZipListingEntries = 500
+	maxTotalZipEntries   = 20000
+)
+
+// zipExceedsEntryLimit checks the ZIP End of Central Directory (EOCD) record
+// without parsing all entries into memory. Returns true if the archive declares
+// more than limit entries or uses ZIP64 (0xFFFF) where entry count is deferred.
+func zipExceedsEntryLimit(path string, limit int) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() < 22 {
+		return false
+	}
+	const maxEOCDSearch = 65557 // 22-byte EOCD + max 65535-byte comment
+	searchLen := st.Size()
+	if searchLen > maxEOCDSearch {
+		searchLen = maxEOCDSearch
+	}
+	buf := make([]byte, searchLen)
+	if _, err := f.ReadAt(buf, st.Size()-searchLen); err != nil {
+		return false
+	}
+	sig := []byte{0x50, 0x4b, 0x05, 0x06}
+	idx := bytes.LastIndex(buf, sig)
+	if idx < 0 || idx+22 > len(buf) {
+		return false
+	}
+	totalEntries := binary.LittleEndian.Uint16(buf[idx+10 : idx+12])
+	return totalEntries == 0xFFFF || int(totalEntries) > limit
+}
+
 // zipListing returns an "unzip -l"-style directory listing for the ZIP file at path.
 func zipListing(path string) string {
-	const maxZipEntries = 500
+	if zipExceedsEntryLimit(path, maxTotalZipEntries) {
+		return "(zip archive has too many entries to list; use download)"
+	}
 	r, err := zip.OpenReader(path)
 	if err != nil {
 		return "(could not read zip: " + err.Error() + ")"
 	}
 	defer r.Close()
+	if len(r.File) > maxTotalZipEntries {
+		return "(zip archive has too many entries to list; use download)"
+	}
 
 	var sb strings.Builder
 	sb.WriteString("  Length      Date    Time    Name\n")
 	sb.WriteString("---------  ---------- -----   ----\n")
 	var totalSize uint64
+	sizeOverflow := false
 	shown := 0
 	for i, f := range r.File {
-		totalSize += f.UncompressedSize64
-		if i < maxZipEntries {
+		if f.UncompressedSize64 > math.MaxUint64-totalSize {
+			sizeOverflow = true
+		} else {
+			totalSize += f.UncompressedSize64
+		}
+		if i < maxZipListingEntries {
 			t := f.Modified
 			fmt.Fprintf(&sb, "%9d  %04d-%02d-%02d %02d:%02d   %s\n",
 				f.UncompressedSize64,
@@ -2940,7 +3180,7 @@ func zipListing(path string) string {
 			shown++
 		}
 	}
-	if len(r.File) > maxZipEntries {
+	if len(r.File) > maxZipListingEntries {
 		fmt.Fprintf(&sb, "... (%d more entries omitted)\n", len(r.File)-shown)
 	}
 	sb.WriteString("---------                     -------\n")
@@ -2949,8 +3189,35 @@ func zipListing(path string) string {
 	if count == 1 {
 		noun = "file"
 	}
-	fmt.Fprintf(&sb, "%9d                     %d %s\n", totalSize, count, noun)
+	if sizeOverflow {
+		fmt.Fprintf(&sb, " overflow                     %d %s\n", count, noun)
+	} else {
+		fmt.Fprintf(&sb, "%9d                     %d %s\n", totalSize, count, noun)
+	}
 	return sb.String()
+}
+
+// canPromoteTextExtension reports whether a paste's content type permits
+// falling back to filename-extension text heuristics. Stored binary types
+// (including downgraded application/octet-stream) must never be promoted back
+// to text solely because of a filename like payload.md or fake.txt.
+func canPromoteTextExtension(ct sql.NullString) bool {
+	if !ct.Valid || strings.TrimSpace(ct.String) == "" {
+		return true
+	}
+	t := baseCT(ct.String)
+	if t == "application/octet-stream" ||
+		t == "application/pdf" ||
+		t == "application/zip" ||
+		t == "application/x-zip-compressed" ||
+		t == "application/x-zip" ||
+		t == "multipart/x-zip" ||
+		strings.HasPrefix(t, "image/") ||
+		strings.HasPrefix(t, "video/") ||
+		strings.HasPrefix(t, "audio/") {
+		return false
+	}
+	return true
 }
 
 // isBinaryType returns true for content types that should force a download
@@ -3324,8 +3591,16 @@ func sanitizeFilename(raw string) string {
 		keep := 255 - len(ext)
 		if keep < 1 {
 			s = s[:255]
+			for len(s) > 0 && !utf8.ValidString(s) {
+				s = s[:len(s)-1]
+			}
 		} else {
-			s = s[:keep] + ext
+			base := strings.TrimSuffix(s, ext)
+			for len(base) > keep {
+				_, sz := utf8.DecodeLastRuneInString(base)
+				base = base[:len(base)-sz]
+			}
+			s = base + ext
 		}
 	}
 	return s
@@ -3343,7 +3618,7 @@ func isEditableText(p *store.Paste) bool {
 		if isTextContent(p.ContentType) {
 			return true
 		}
-		if p.Filename.Valid && (isTextExtension(p.Filename.String) || detectHlLang(p.Filename.String, ct) != "") {
+		if p.Filename.Valid && canPromoteTextExtension(p.ContentType) && (isTextExtension(p.Filename.String) || detectHlLang(p.Filename.String, ct) != "") {
 			return true
 		}
 		return false
@@ -3366,7 +3641,7 @@ func isPasteRowEditable(p store.PasteRow) bool {
 		if isTextContent(p.ContentType) {
 			return true
 		}
-		if p.Filename.Valid && (isTextExtension(p.Filename.String) || detectHlLang(p.Filename.String, ct) != "") {
+		if p.Filename.Valid && canPromoteTextExtension(p.ContentType) && (isTextExtension(p.Filename.String) || detectHlLang(p.Filename.String, ct) != "") {
 			return true
 		}
 		return false
