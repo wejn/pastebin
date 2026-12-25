@@ -75,7 +75,7 @@ tr:hover td{background:var(--surface)}
   .card-list{display:none}
 }
 </style>
-<script>
+<script nonce="{{.Nonce}}">
 (function(){
   var c = document.cookie.match(/pbin_theme=([^;]+)/);
   var theme = c ? c[1] : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
@@ -94,7 +94,7 @@ tr:hover td{background:var(--surface)}
 <header>
   <span class="logo">pb / tokens</span>
   <div class="hright">
-    <button class="theme-toggle" id="theme-toggle-btn" onclick="toggleTheme()" title="switch to light mode"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg></button>
+    <button class="theme-toggle" id="theme-toggle-btn" title="switch to light mode"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg></button>
     {{if .User.IsAdmin}}<a class="back" href="/admin/users">users</a>{{end}}
     <a class="back" href="/admin"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg> back</a>
   </div>
@@ -124,7 +124,7 @@ tr:hover td{background:var(--surface)}
   <div class="create-form" style="border-color:var(--accent)">
     <h2 style="color:var(--accent)">new api token &mdash; copy now, it will not be shown again</h2>
     <div class="form-row">
-      <span class="token-val" id="new-token-val" onclick="copyToken(this.textContent, this)" title="click to copy" style="word-break:break-all">{{.NewToken}}</span>
+      <span class="token-val" id="new-token-val" data-copy-token="{{.NewToken}}" title="click to copy" style="word-break:break-all">{{.NewToken}}</span>
       <span class="copied" id="copied-new">copied!</span>
     </div>
   </div>
@@ -151,7 +151,7 @@ tr:hover td{background:var(--surface)}
         {{if eq .Kind "api"}}
         <span class="token-val{{if $expired}} expired{{end}}" style="cursor:default" title="hashed API token (shown once on creation)">{{if .Prefix}}{{.Prefix}}••••••••{{else}}••••••••{{end}}</span>
         {{else}}
-        <span class="token-val{{if $expired}} expired{{end}}" onclick="copyToken('{{.Value}}', this)" title="click to copy">{{.Value}}</span>
+        <span class="token-val{{if $expired}} expired{{end}}" data-copy-token="{{.Value}}" title="click to copy">{{.Value}}</span>
         <span class="copied" id="copied-{{.ID}}">copied!</span>
         {{if not $expired}}
         <a class="inbox-link" href="/inbox/{{.Value}}" target="_blank" rel="noopener noreferrer"> [inbox page]</a>
@@ -163,7 +163,7 @@ tr:hover td{background:var(--surface)}
       <td>{{.CreatedAt | fmtTime}}</td>
       <td>{{if .ExpiresAt.Valid}}{{.ExpiresAt.String | fmtTime}}{{if $expired}} <span style="color:#f06060">(expired)</span>{{end}}{{else}}—{{end}}</td>
       <td>
-        <form method="POST" action="/admin/tokens/{{.ID}}/revoke" onsubmit="return confirm('revoke token?')">
+        <form method="POST" action="/admin/tokens/{{.ID}}/revoke" data-confirm="revoke token?">
           <button type="submit" class="revoke-btn" title="revoke token"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg></button>
         </form>
       </td>
@@ -183,7 +183,7 @@ tr:hover td{background:var(--surface)}
         {{if eq .Kind "api"}}
         <span class="tok-val{{if $expired}} expired{{end}}" style="cursor:default" title="hashed API token">{{if .Prefix}}{{.Prefix}}••••••••{{else}}••••••••{{end}}</span>
         {{else}}
-        <span class="tok-val{{if $expired}} expired{{end}}" onclick="copyTokenMobile('{{.Value}}', this)" title="tap to copy">{{.Value}}</span>
+        <span class="tok-val{{if $expired}} expired{{end}}" data-copy-token-mobile="{{.Value}}" title="tap to copy">{{.Value}}</span>
         {{end}}
       </div>
     </div>
@@ -200,7 +200,7 @@ tr:hover td{background:var(--surface)}
         {{end}}
         <span class="copied" id="mcopied-{{.ID}}">copied!</span>
       </div>
-      <form method="POST" action="/admin/tokens/{{.ID}}/revoke" onsubmit="return confirm('revoke token?')">
+      <form method="POST" action="/admin/tokens/{{.ID}}/revoke" data-confirm="revoke token?">
         <button type="submit" class="revoke-btn" title="revoke token"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg></button>
       </form>
     </div>
@@ -221,7 +221,7 @@ tr:hover td{background:var(--surface)}
     <button type="submit" class="create-btn" title="change password"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 10-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg> change password</button>
   </form>
 </main>
-<script>
+<script nonce="{{.Nonce}}">
 function copyToken(val, el) {
   navigator.clipboard.writeText(val).then(() => {
     const copied = el.nextElementSibling;
@@ -230,7 +230,6 @@ function copyToken(val, el) {
 }
 function copyTokenMobile(val, el) {
   navigator.clipboard.writeText(val).then(() => {
-    // find the .copied span in this card
     const card = el.closest('.tok-card');
     const copied = card?.querySelector('.copied');
     if (copied) { copied.classList.add('show'); setTimeout(() => copied.classList.remove('show'), 1500); }
@@ -242,6 +241,17 @@ function toggleTheme() {
   var btn = document.getElementById('theme-toggle-btn');
   if (btn) { btn.innerHTML = isLight ? '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>' : '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>'; btn.title = isLight ? 'switch to dark mode' : 'switch to light mode'; }
 }
+document.getElementById('theme-toggle-btn')?.addEventListener('click', toggleTheme);
+document.addEventListener('click', e => {
+  const ct = e.target.closest('[data-copy-token]');
+  if (ct) { copyToken(ct.dataset.copyToken, ct); return; }
+  const cm = e.target.closest('[data-copy-token-mobile]');
+  if (cm) { copyTokenMobile(cm.dataset.copyTokenMobile, cm); }
+});
+document.addEventListener('submit', e => {
+  const msg = e.target?.dataset?.confirm;
+  if (msg && !confirm(msg)) e.preventDefault();
+});
 </script>
 </body>
 </html>

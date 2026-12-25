@@ -34,7 +34,7 @@ input[type=file]{font-size:12px;color:var(--muted);flex:1}
 .status.ok a:hover{text-decoration:underline}
 .status.err{color:#f06060}
 </style>
-<script>
+<script nonce="{{.Nonce}}">
 (function(){
   var c = document.cookie.match(/pbin_theme=([^;]+)/);
   var theme = c ? c[1] : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
@@ -47,7 +47,7 @@ input[type=file]{font-size:12px;color:var(--muted);flex:1}
   <span class="logo">pb / inbox</span>
   <div class="hright">
     <span>→ <strong>{{.Username}}</strong></span>
-    <button class="theme-toggle" onclick="toggleTheme()" title="toggle theme">◐</button>
+    <button class="theme-toggle" id="theme-toggle-btn" title="toggle theme">◐</button>
   </div>
 </header>
 <main>
@@ -58,11 +58,11 @@ input[type=file]{font-size:12px;color:var(--muted);flex:1}
     <input type="text" id="title" placeholder="title (optional)">
     <input type="text" id="filename" placeholder="filename (optional, e.g. notes.md)">
     <input type="file" id="file">
-    <button class="submit-btn" id="submitbtn" onclick="doUpload()">send</button>
+    <button class="submit-btn" id="submitbtn">send</button>
   </div>
   <div class="status" id="status"></div>
 </main>
-<script>
+<script nonce="{{.Nonce}}">
 const TOKEN = "{{.Token}}";
 
 async function doUpload(fileOverride) {
@@ -133,7 +133,7 @@ document.addEventListener('drop', e => {
 // Ctrl+V / Cmd+V
 document.addEventListener('paste', e => {
   const tag = document.activeElement?.tagName;
-  if (tag === 'TEXTAREA') return; // let textarea handle it normally
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return; // let input/textarea handle it normally
   const items = e.clipboardData.items;
   for (const item of items) {
     if (item.kind === 'file') {
@@ -154,6 +154,9 @@ function toggleTheme() {
   var isLight = document.documentElement.classList.toggle('light');
   document.cookie = 'pbin_theme=' + (isLight ? 'light' : 'dark') + ';path=/;max-age=31536000;samesite=lax';
 }
+
+document.getElementById('theme-toggle-btn')?.addEventListener('click', toggleTheme);
+document.getElementById('submitbtn')?.addEventListener('click', () => doUpload());
 </script>
 </body>
 </html>

@@ -81,7 +81,7 @@ td.actions{min-width:180px;height:72px;vertical-align:middle}
   .card-list{display:none}
 }
 </style>
-<script>
+<script nonce="{{.Nonce}}">
 (function(){
   var c = document.cookie.match(/pbin_theme=([^;]+)/);
   var theme = c ? c[1] : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
@@ -100,7 +100,7 @@ td.actions{min-width:180px;height:72px;vertical-align:middle}
 <header>
   <span class="logo">pb / users</span>
   <div class="hright">
-    <button class="theme-toggle" id="theme-toggle-btn" onclick="toggleTheme()" title="switch to light mode"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg></button>
+    <button class="theme-toggle" id="theme-toggle-btn" title="switch to light mode"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg></button>
     <a class="back" href="/admin/tokens">tokens</a>
     <a class="back" href="/admin"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg> back</a>
   </div>
@@ -161,7 +161,7 @@ td.actions{min-width:180px;height:72px;vertical-align:middle}
           <input type="hidden" name="admin" value="{{if .IsAdmin}}false{{else}}true{{end}}">
           <button type="submit" class="toggle-admin">{{if .IsAdmin}}<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 00.31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73L4 5v7a11.64 11.64 0 005.33 9.54"/><line x1="1" y1="1" x2="23" y2="23"/></svg> remove admin{{else}}<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> make admin{{end}}</button>
         </form>
-        <form method="POST" action="/admin/users/{{.Username}}/disable" onsubmit="return confirm('disable + wipe all data for {{.Username}}?')">
+        <form method="POST" action="/admin/users/{{.Username}}/disable" data-confirm="disable + wipe all data for {{.Username}}?">
           <button type="submit" class="disable-btn"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" y1="8" x2="23" y2="14"/><line x1="23" y1="8" x2="17" y2="14"/></svg> disable + wipe</button>
         </form>
         {{end}}
@@ -209,7 +209,7 @@ td.actions{min-width:180px;height:72px;vertical-align:middle}
         <input type="hidden" name="admin" value="{{if .IsAdmin}}false{{else}}true{{end}}">
         <button type="submit" class="toggle-admin">{{if .IsAdmin}}remove admin{{else}}make admin{{end}}</button>
       </form>
-      <form method="POST" action="/admin/users/{{.Username}}/disable" onsubmit="return confirm('disable + wipe all data for {{.Username}}?')">
+      <form method="POST" action="/admin/users/{{.Username}}/disable" data-confirm="disable + wipe all data for {{.Username}}?">
         <button type="submit" class="disable-btn"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" y1="8" x2="23" y2="14"/><line x1="23" y1="8" x2="17" y2="14"/></svg> disable + wipe</button>
       </form>
     </div>
@@ -218,7 +218,7 @@ td.actions{min-width:180px;height:72px;vertical-align:middle}
   {{end}}
   </div>
 </main>
-<script>
+<script nonce="{{.Nonce}}">
 function toggleTheme() {
   var isLight = document.documentElement.classList.toggle('light');
   document.cookie = 'pbin_theme=' + (isLight ? 'light' : 'dark') + ';path=/;max-age=31536000;samesite=lax';
@@ -234,6 +234,11 @@ function toggleDotMenu(id, e) {
 }
 document.addEventListener('click', () => {
   document.querySelectorAll('.dot-menu.open').forEach(m => m.classList.remove('open'));
+});
+document.getElementById('theme-toggle-btn')?.addEventListener('click', toggleTheme);
+document.addEventListener('submit', e => {
+  const msg = e.target?.dataset?.confirm;
+  if (msg && !confirm(msg)) e.preventDefault();
 });
 </script>
 </body>

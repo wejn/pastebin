@@ -147,8 +147,8 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
 .ie-text{position:absolute;background:rgba(0,0,0,.25);border:1px dashed #4a90d9;outline:none;padding:0;margin:0;resize:none;overflow:hidden;white-space:pre;line-height:1.2;min-width:80px;z-index:5}
 .diff-empty{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:20px;font-family:var(--mono);font-size:12px;color:var(--muted)}
 </style>
-{{if or (ne .HlLang "") .IsMarkdown}}<link id="hljs-theme" rel="stylesheet" href="/static/hljs-dark.min.css"><script src="/static/highlight.min.js"></script>{{end}}
-<script>
+{{if or (ne .HlLang "") .IsMarkdown}}<link id="hljs-theme" rel="stylesheet" href="/static/hljs-dark.min.css"><script src="/static/highlight.min.js" nonce="{{.Nonce}}"></script>{{end}}
+<script nonce="{{.Nonce}}">
 (function(){
   var c = document.cookie.match(/pbin_theme=([^;]+)/);
   var theme = c ? c[1] : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
@@ -177,7 +177,7 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
       {{if .UpdatedAt.Valid}}<span>edited {{.UpdatedAt.String | fmtTime}} UTC</span>{{end}}
       {{if .ExpiresAt.Valid}}<span>expires {{.ExpiresAt.String | fmtTime}}</span>{{end}}
       {{if .IsOwner}}
-        {{if .Public}}<a id="pub-badge" class="badge public" href="#" onclick="togglePublic('{{.ID}}',false);return false" title="make private"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></a>{{else}}<a id="pub-badge" class="badge private" href="#" onclick="togglePublic('{{.ID}}',true);return false" title="make public"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></a>{{end}}
+        {{if .Public}}<a id="pub-badge" class="badge public" href="#" data-toggle-public="{{.ID}}" data-pub="false" title="make private"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></a>{{else}}<a id="pub-badge" class="badge private" href="#" data-toggle-public="{{.ID}}" data-pub="true" title="make public"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></a>{{end}}
         {{if .SharedWith}}<a class="badge shared" href="/admin/paste/{{.ID}}/share" title="manage sharing"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg> shared with {{range $i, $u := .SharedWith}}{{if $i}}, {{end}}{{$u}}{{end}}</a>{{else}}<a class="badge private" href="/admin/paste/{{.ID}}/share" title="not shared — click to share"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg></a>{{end}}
         {{if .SourceTokenKind.Valid}}
           {{if eq .SourceTokenKind.String "inbox"}}<span class="badge via-inbox">via inbox{{if .SourceTokenLabel.Valid}} · {{.SourceTokenLabel.String}}{{end}}</span>
@@ -185,7 +185,7 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
         {{end}}
       {{end}}
     </span>
-    <button class="theme-toggle" id="theme-toggle-btn" onclick="toggleTheme()" title="switch to light mode"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg></button>
+    <button class="theme-toggle" id="theme-toggle-btn" title="switch to light mode"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg></button>
     {{if .IsOwner}}<a class="back-link" href="/admin" title="back to index"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg> index</a>{{end}}
   </div>
 </header>
@@ -200,28 +200,28 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
     {{if .ContentType.Valid}}<span>{{.ContentType.String}}</span>{{end}}
   </div>
   <div class="actions">
-    <a class="btn" href="/p/{{.ID}}/raw" title="view raw"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>&nbsp;view raw</a>
-    <a class="btn" href="/p/{{.ID}}/download" title="download"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0018 9h-1.26A8 8 0 103 16.29"/></svg>&nbsp;download</a>
-    <button class="qr-btn" onclick="openQR()" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
-    {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}<button class="qr-btn" id="edit-toggle-btn" onclick="toggleEditor()" title="edit paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</button>{{end}}
-    {{if and .IsOwner (not .IsEditable) (eq .ViewingRev 0)}}<button class="qr-btn" id="rename-toggle-btn" onclick="toggleRename()" title="rename / edit title"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> rename</button>{{end}}
-    {{if and .IsOwner .IsEditableImage (eq .ViewingRev 0)}}<button class="qr-btn" id="annotate-toggle-btn" onclick="pbinImageEditor.toggle()" title="crop, annotate, redact"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> annotate</button>{{end}}
-    {{if and .IsOwner (gt .RevisionCount 0)}}<button class="qr-btn{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} active{{end}}" id="history-toggle-btn" onclick="toggleHistory()" title="revision history"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> history (v{{.CurrentRev}})</button>{{end}}
-    {{if .IsOwner}}<form class="delete-form" method="post" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('Delete this paste?')"><button class="delete-btn" type="submit" title="delete paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg></button></form>{{end}}
+    <a class="btn" href="/p/{{.ID}}/raw{{if gt .ViewingRev 0}}?rev={{.ViewingRev}}{{end}}" title="view raw"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>&nbsp;view raw</a>
+    <a class="btn" href="/p/{{.ID}}/download{{if gt .ViewingRev 0}}?rev={{.ViewingRev}}{{end}}" title="download"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0018 9h-1.26A8 8 0 103 16.29"/></svg>&nbsp;download</a>
+    <button class="qr-btn" data-action="open-qr" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
+    {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}<button class="qr-btn" id="edit-toggle-btn" title="edit paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</button>{{end}}
+    {{if and .IsOwner (not .IsEditable) (eq .ViewingRev 0)}}<button class="qr-btn" id="rename-toggle-btn" title="rename / edit title"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> rename</button>{{end}}
+    {{if and .IsOwner .IsEditableImage (eq .ViewingRev 0)}}<button class="qr-btn" id="annotate-toggle-btn" title="crop, annotate, redact"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> annotate</button>{{end}}
+    {{if and .IsOwner (gt .RevisionCount 0)}}<button class="qr-btn{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} active{{end}}" id="history-toggle-btn" title="revision history"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> history (v{{.CurrentRev}})</button>{{end}}
+    {{if .IsOwner}}<form class="delete-form" method="post" action="/admin/paste/{{.ID}}/delete" data-confirm="Delete this paste?"><button class="delete-btn" type="submit" title="delete paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg></button></form>{{end}}
   </div>
   {{else if .Body.Valid}}
   {{/* Legacy body-column paste */}}
   <div class="actions">
     {{if .IsBinaryBody}}
-    <a class="btn" href="/p/{{.ID}}/raw" title="download raw"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="8 15 12 19 16 15"/><line x1="12" y1="12" x2="12" y2="19"/></svg>&nbsp;download raw</a>
+    <a class="btn" href="/p/{{.ID}}/raw{{if gt .ViewingRev 0}}?rev={{.ViewingRev}}{{end}}" title="download raw"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="8 15 12 19 16 15"/><line x1="12" y1="12" x2="12" y2="19"/></svg>&nbsp;download raw</a>
     {{else}}
-    <a class="btn" href="/p/{{.ID}}/raw" title="view raw"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>&nbsp;raw</a>
+    <a class="btn" href="/p/{{.ID}}/raw{{if gt .ViewingRev 0}}?rev={{.ViewingRev}}{{end}}" title="view raw"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>&nbsp;raw</a>
     {{end}}
-    <button class="qr-btn" onclick="openQR()" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
-    {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}<button class="qr-btn" id="edit-toggle-btn" onclick="toggleEditor()" title="edit paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</button>{{end}}
-    {{if and .IsOwner (not .IsEditable) (eq .ViewingRev 0)}}<button class="qr-btn" id="rename-toggle-btn" onclick="toggleRename()" title="rename / edit title"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> rename</button>{{end}}
-    {{if and .IsOwner (gt .RevisionCount 0)}}<button class="qr-btn{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} active{{end}}" id="history-toggle-btn" onclick="toggleHistory()" title="revision history"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> history (v{{.CurrentRev}})</button>{{end}}
-    {{if .IsOwner}}<form class="delete-form" method="post" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('Delete this paste?')"><button class="delete-btn" type="submit" title="delete paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg></button></form>{{end}}
+    <button class="qr-btn" data-action="open-qr" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
+    {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}<button class="qr-btn" id="edit-toggle-btn" title="edit paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</button>{{end}}
+    {{if and .IsOwner (not .IsEditable) (eq .ViewingRev 0)}}<button class="qr-btn" id="rename-toggle-btn" title="rename / edit title"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> rename</button>{{end}}
+    {{if and .IsOwner (gt .RevisionCount 0)}}<button class="qr-btn{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} active{{end}}" id="history-toggle-btn" title="revision history"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> history (v{{.CurrentRev}})</button>{{end}}
+    {{if .IsOwner}}<form class="delete-form" method="post" action="/admin/paste/{{.ID}}/delete" data-confirm="Delete this paste?"><button class="delete-btn" type="submit" title="delete paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg></button></form>{{end}}
   </div>
   {{end}}
 
@@ -229,7 +229,7 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
   <div class="history-panel{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} open{{end}}" id="history-panel">
     <div class="history-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
       <span>revision history (owner/admin only)</span>
-      <button class="rev-link" style="border-color:#f06060;color:#f06060" onclick="purgeHistory()">purge history</button>
+      <button class="rev-link" style="border-color:#f06060;color:#f06060" id="purge-history-btn">purge history</button>
     </div>
     <ul class="history-list">
       <li class="history-item{{if eq .ViewingRev 0}} current{{end}}">
@@ -255,7 +255,7 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
         <span class="history-actions">
           <a class="rev-link" href="/p/{{$.ID}}?rev={{.Rev}}">view</a>
           {{if not $.IsImage}}<a class="rev-link" href="/p/{{$.ID}}?rev={{.Rev}}&amp;diff=1">diff</a>{{end}}
-          <button class="rev-link restore" onclick="restoreRev({{.Rev}})">restore</button>
+          <button class="rev-link restore" data-restore-rev="{{.Rev}}">restore</button>
         </span>
       </li>
       {{end}}
@@ -269,10 +269,10 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
     <span class="rev-banner-actions">
       <a class="rev-link" href="/p/{{.ID}}">latest</a>
       {{if not .IsImage}}
-      {{if gt .ViewingRev 1}}<a class="rev-link" href="/p/{{.ID}}?rev={{.ViewingRev}}&amp;diff=prev">diff vs v{{sub1 .ViewingRev}}</a>{{end}}
+      {{if gt .PrevRev 0}}<a class="rev-link" href="/p/{{.ID}}?rev={{.ViewingRev}}&amp;diff=prev">diff vs v{{.PrevRev}}</a>{{end}}
       <a class="rev-link" href="/p/{{.ID}}?rev={{.ViewingRev}}&amp;diff=latest">diff vs latest</a>
       {{end}}
-      <button class="rev-link restore" onclick="restoreRev({{.ViewingRev}})">restore v{{.ViewingRev}}</button>
+      <button class="rev-link restore" data-restore-rev="{{.ViewingRev}}">restore v{{.ViewingRev}}</button>
     </span>
   </div>
   {{else if eq .ViewMode "diff"}}
@@ -292,8 +292,8 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
     </div>
     <textarea id="edit-body" spellcheck="false">{{.RawEditText}}</textarea>
     <div class="edit-row">
-      <button class="edit-save-btn" id="edit-save-btn" onclick="saveEdit()">save</button>
-      <button class="edit-cancel-btn" onclick="closeEditor()">cancel</button>
+      <button class="edit-save-btn" id="edit-save-btn">save</button>
+      <button class="edit-cancel-btn" id="edit-cancel-btn">cancel</button>
       <span class="edit-status" id="edit-status"></span>
       <span class="edit-hint">Ctrl/⌘+S to save</span>
     </div>
@@ -307,8 +307,8 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
       {{if .FilePath.Valid}}<input type="text" id="rename-filename" value="{{if .Filename.Valid}}{{.Filename.String}}{{end}}" placeholder="filename">{{end}}
     </div>
     <div class="edit-row">
-      <button class="edit-save-btn" id="rename-save-btn" onclick="saveRename()">save</button>
-      <button class="edit-cancel-btn" onclick="closeRename()">cancel</button>
+      <button class="edit-save-btn" id="rename-save-btn">save</button>
+      <button class="edit-cancel-btn" id="rename-cancel-btn">cancel</button>
       <span class="edit-status" id="rename-status"></span>
       <span class="edit-hint">Enter or Ctrl/⌘+S to save</span>
     </div>
@@ -359,7 +359,7 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
     {{end}}
   {{else if .HlLang}}
   <div class="hl-toolbar">
-    <select id="hl-lang-select" onchange="applyHL(this.value)">
+    <select id="hl-lang-select">
       <option value="auto">auto</option>
       <option value="">plain text</option>
       <option value="bash">bash</option>
@@ -411,7 +411,7 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
 
 </main>
 <footer>pbin</footer>
-<script>
+<script nonce="{{.Nonce}}">
 function toggleTheme() {
   var isLight = document.documentElement.classList.toggle('light');
   var val = isLight ? 'light' : 'dark';
@@ -470,7 +470,7 @@ async function togglePublic(id, pub) {
     badge.innerHTML = pub ? '<svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>' : '<svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
     badge.className = pub ? "badge public" : "badge private";
     badge.title = pub ? "make private" : "make public";
-    badge.setAttribute("onclick", "togglePublic('"+id+"',"+!pub+");return false");
+    badge.dataset.pub = String(!pub);
   }
 }
 
@@ -684,23 +684,56 @@ document.addEventListener('DOMContentLoaded', openEditor);
 {{if .RenameOnLoad}}
 document.addEventListener('DOMContentLoaded', openRename);
 {{end}}
+
+// Event delegation (CSP-compliant, no inline on* attributes)
+document.getElementById('theme-toggle-btn')?.addEventListener('click', toggleTheme);
+document.getElementById('edit-toggle-btn')?.addEventListener('click', toggleEditor);
+document.getElementById('edit-save-btn')?.addEventListener('click', saveEdit);
+document.getElementById('edit-cancel-btn')?.addEventListener('click', closeEditor);
+document.getElementById('rename-toggle-btn')?.addEventListener('click', toggleRename);
+document.getElementById('rename-save-btn')?.addEventListener('click', saveRename);
+document.getElementById('rename-cancel-btn')?.addEventListener('click', closeRename);
+document.getElementById('annotate-toggle-btn')?.addEventListener('click', () => window.pbinImageEditor?.toggle());
+document.getElementById('history-toggle-btn')?.addEventListener('click', toggleHistory);
+document.getElementById('purge-history-btn')?.addEventListener('click', purgeHistory);
+document.getElementById('hl-lang-select')?.addEventListener('change', e => applyHL(e.target.value));
+document.getElementById('qr-overlay')?.addEventListener('click', e => { if (e.target.id === 'qr-overlay') closeQR(); });
+document.getElementById('qr-close-btn')?.addEventListener('click', closeQR);
+document.addEventListener('click', e => {
+  const pub = e.target.closest('[data-toggle-public]');
+  if (pub) {
+    e.preventDefault();
+    togglePublic(pub.dataset.togglePublic, pub.dataset.pub === 'true');
+    return;
+  }
+  const openQr = e.target.closest('[data-action="open-qr"]');
+  if (openQr) { openQR(); return; }
+  const qrTab = e.target.closest('.qr-tab[data-for]');
+  if (qrTab) { setQRTab(qrTab.dataset.for); return; }
+  const restore = e.target.closest('[data-restore-rev]');
+  if (restore) { restoreRev(parseInt(restore.dataset.restoreRev, 10)); return; }
+});
+document.addEventListener('submit', e => {
+  const msg = e.target?.dataset?.confirm;
+  if (msg && !confirm(msg)) e.preventDefault();
+});
 </script>
 
-{{if and .IsOwner .IsEditableImage (eq .ViewingRev 0)}}<script src="/static/imgedit.js?v={{staticV "imgedit.js"}}"></script>{{end}}
+{{if and .IsOwner .IsEditableImage (eq .ViewingRev 0)}}<script src="/static/imgedit.js?v={{staticV "imgedit.js"}}" nonce="{{.Nonce}}"></script>{{end}}
 
 <!-- QR modal -->
-<div class="qr-overlay" id="qr-overlay" onclick="if(event.target===this)closeQR()">
+<div class="qr-overlay" id="qr-overlay">
   <div class="qr-box">
     <div class="qr-tabs">
-      <button class="qr-tab active" data-for="view"     onclick="setQRTab('view')">view</button>
-      <button class="qr-tab"        data-for="raw"      onclick="setQRTab('raw')">raw</button>
-      {{if .FilePath.Valid}}<button class="qr-tab" data-for="download" onclick="setQRTab('download')">download</button>{{end}}
+      <button class="qr-tab active" data-for="view">view</button>
+      <button class="qr-tab"        data-for="raw">raw</button>
+      {{if .FilePath.Valid}}<button class="qr-tab" data-for="download">download</button>{{end}}
     </div>
     <div class="qr-img-wrap">
       <img id="qr-img" src="" alt="QR code" width="200" height="200">
     </div>
     <div class="qr-url" id="qr-url"></div>
-    <button class="qr-close" onclick="closeQR()">close ✕</button>
+    <button class="qr-close" id="qr-close-btn">close ✕</button>
   </div>
 </div>
 </body>
