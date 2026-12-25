@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -17,15 +18,15 @@ func NewUserStore(db *sql.DB) *UserStore {
 	return &UserStore{db: db}
 }
 
-// Create inserts a new user. Returns ErrNotFound-equivalent if username already exists.
+// Create inserts a new user. Returns an error if username already exists (case-insensitively).
 func (s *UserStore) Create(username, passwordHash string, isAdmin bool) error {
 	admin := 0
 	if isAdmin {
 		admin = 1
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO users (username, password_hash, admin)
-		VALUES (?, ?, ?)`, username, nullableStr(passwordHash), admin)
+		INSERT INTO users (username, password_hash, admin, disabled)
+		VALUES (?, ?, ?, 0)`, username, nullableStr(passwordHash), admin)
 	return err
 }
 
@@ -36,20 +37,20 @@ func (s *UserStore) Upsert(username, passwordHash string, isAdmin bool) error {
 		admin = 1
 	}
 	_, err := s.db.Exec(`
-		INSERT OR IGNORE INTO users (username, password_hash, admin)
-		VALUES (?, ?, ?)`, username, nullableStr(passwordHash), admin)
+		INSERT OR IGNORE INTO users (username, password_hash, admin, disabled)
+		VALUES (?, ?, ?, 0)`, username, nullableStr(passwordHash), admin)
 	return err
 }
 
 // Get returns a config.User populated from DB. Returns ErrNotFound if missing.
-// Returns a user with empty PasswordHash if the account is disabled (null hash).
+// Sets u.Disabled=true if the account has been disabled.
 func (s *UserStore) Get(username string) (*config.User, error) {
 	var u config.User
 	var hash sql.NullString
-	var admin int
+	var admin, disabled int
 	err := s.db.QueryRow(`
-		SELECT username, password_hash, admin FROM users WHERE username=?`, username).
-		Scan(&u.Username, &hash, &admin)
+		SELECT username, password_hash, admin, disabled FROM users WHERE username=?`, username).
+		Scan(&u.Username, &hash, &admin, &disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -60,6 +61,7 @@ func (s *UserStore) Get(username string) (*config.User, error) {
 		u.PasswordHash = hash.String
 	}
 	u.IsAdmin = admin == 1
+	u.Disabled = disabled == 1
 	return &u, nil
 }
 
@@ -72,7 +74,7 @@ type UserRow struct {
 
 func (s *UserStore) List() ([]UserRow, error) {
 	rows, err := s.db.Query(`
-		SELECT username, admin, password_hash IS NULL, created_at
+		SELECT username, admin, disabled, created_at
 		FROM users ORDER BY username`)
 	if err != nil {
 		return nil, err
@@ -93,7 +95,7 @@ func (s *UserStore) List() ([]UserRow, error) {
 }
 
 func (s *UserStore) SetPassword(username, newHash string) error {
-	res, err := s.db.Exec(`UPDATE users SET password_hash=? WHERE username=? AND password_hash IS NOT NULL`, newHash, username)
+	res, err := s.db.Exec(`UPDATE users SET password_hash=? WHERE username=? AND disabled=0`, newHash, username)
 	if err != nil {
 		return err
 	}
@@ -109,7 +111,7 @@ func (s *UserStore) SetAdmin(username string, isAdmin bool) error {
 	if isAdmin {
 		admin = 1
 	}
-	res, err := s.db.Exec(`UPDATE users SET admin=? WHERE username=? AND password_hash IS NOT NULL`, admin, username)
+	res, err := s.db.Exec(`UPDATE users SET admin=? WHERE username=? AND disabled=0`, admin, username)
 	if err != nil {
 		return err
 	}
@@ -120,8 +122,8 @@ func (s *UserStore) SetAdmin(username string, isAdmin bool) error {
 	return nil
 }
 
-// Disable nulls the password (disables login), clears admin privilege, soft-revokes
-// tokens, and wipes all user data inside a transaction.
+// Disable marks the user disabled, nulls the password, clears admin privilege,
+// soft-revokes tokens, and wipes all user data inside a transaction.
 // Paste and archived revision files are NOT deleted here — caller must remove them.
 func (s *UserStore) Disable(username string) ([]string, error) {
 	tx, err := s.db.Begin()
@@ -163,14 +165,45 @@ func (s *UserStore) Disable(username string) ([]string, error) {
 	if _, err := tx.Exec(`UPDATE tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE owner=? AND revoked_at IS NULL`, username); err != nil {
 		return nil, err
 	}
-	// Null the password and drop admin privilege — row persists as tombstone.
-	if _, err := tx.Exec(`UPDATE users SET password_hash=NULL, admin=0 WHERE username=?`, username); err != nil {
+	// Mark disabled, null the password, and drop admin privilege — row persists as tombstone.
+	if _, err := tx.Exec(`UPDATE users SET password_hash=NULL, admin=0, disabled=1 WHERE username=?`, username); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return paths, nil
+}
+
+// RevokeSession records a logged-out session JTI until it naturally expires.
+func (s *UserStore) RevokeSession(jti string, expiresAt int64) error {
+	if jti == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO revoked_sessions (jti, expires_at) VALUES (?, ?)`, jti, expiresAt)
+	return err
+}
+
+// IsSessionRevoked reports whether a session JTI has been revoked server-side.
+func (s *UserStore) IsSessionRevoked(jti string) (bool, error) {
+	if jti == "" {
+		return false, nil
+	}
+	var exists int
+	err := s.db.QueryRow(`SELECT 1 FROM revoked_sessions WHERE jti=?`, jti).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// PurgeRevokedSessions removes expired session revocation records.
+func (s *UserStore) PurgeRevokedSessions() error {
+	_, err := s.db.Exec(`DELETE FROM revoked_sessions WHERE expires_at < ?`, time.Now().Unix())
+	return err
 }
 
 // HashPassword generates a bcrypt hash for a plaintext password.

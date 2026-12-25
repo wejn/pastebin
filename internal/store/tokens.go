@@ -2,8 +2,10 @@ package store
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"time"
 )
@@ -18,11 +20,25 @@ const (
 type Token struct {
 	ID        int64
 	Owner     string
-	Value     string
+	Value     string // plaintext only for inbox tokens and freshly returned Create() result
+	Prefix    string // short non-secret prefix for masked display of API tokens
 	Kind      TokenKind
 	Label     sql.NullString
 	ExpiresAt sql.NullString
 	CreatedAt string
+}
+
+// HashToken returns the salted-scheme SHA-256 digest stored for API tokens.
+func HashToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func tokenPrefix(raw string) string {
+	if len(raw) > 6 {
+		return raw[:6]
+	}
+	return raw
 }
 
 func (t *Token) IsExpired() bool {
@@ -31,7 +47,7 @@ func (t *Token) IsExpired() bool {
 	}
 	exp, err := time.Parse(time.RFC3339, t.ExpiresAt.String)
 	if err != nil {
-		return false
+		return true
 	}
 	return time.Now().After(exp)
 }
@@ -49,9 +65,11 @@ func (s *TokenStore) Lookup(value string) (*Token, error) {
 	var t Token
 	var kind string
 	err := s.db.QueryRow(`
-		SELECT id, owner, token, kind, label, expires_at, created_at
-		FROM tokens WHERE token=? AND revoked_at IS NULL`, value).
-		Scan(&t.ID, &t.Owner, &t.Value, &kind, &t.Label, &t.ExpiresAt, &t.CreatedAt)
+		SELECT id, owner, COALESCE(token_prefix, ''), kind, label, expires_at, created_at
+		FROM tokens
+		WHERE revoked_at IS NULL AND ((kind='api' AND token=?) OR (kind='inbox' AND token=?))`,
+		HashToken(value), value).
+		Scan(&t.ID, &t.Owner, &t.Prefix, &kind, &t.Label, &t.ExpiresAt, &t.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -59,6 +77,9 @@ func (s *TokenStore) Lookup(value string) (*Token, error) {
 		return nil, err
 	}
 	t.Kind = TokenKind(kind)
+	if t.Kind == TokenKindInbox {
+		t.Value = value
+	}
 	if t.IsExpired() {
 		return nil, ErrNotFound
 	}
@@ -67,42 +88,39 @@ func (s *TokenStore) Lookup(value string) (*Token, error) {
 
 func (s *TokenStore) ListByOwner(owner string) ([]Token, error) {
 	rows, err := s.db.Query(`
-		SELECT id, owner, token, kind, label, expires_at, created_at
+		SELECT id, owner, token, COALESCE(token_prefix, ''), kind, label, expires_at, created_at
 		FROM tokens WHERE owner=? AND revoked_at IS NULL ORDER BY created_at DESC`, owner)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Token
-	for rows.Next() {
-		var t Token
-		var kind string
-		if err := rows.Scan(&t.ID, &t.Owner, &t.Value, &kind, &t.Label, &t.ExpiresAt, &t.CreatedAt); err != nil {
-			return nil, err
-		}
-		t.Kind = TokenKind(kind)
-		out = append(out, t)
-	}
-	return out, rows.Err()
+	return scanTokenRows(rows)
 }
 
 // ListAll returns all non-revoked tokens, admin use only.
 func (s *TokenStore) ListAll() ([]Token, error) {
 	rows, err := s.db.Query(`
-		SELECT id, owner, token, kind, label, expires_at, created_at
+		SELECT id, owner, token, COALESCE(token_prefix, ''), kind, label, expires_at, created_at
 		FROM tokens WHERE revoked_at IS NULL ORDER BY owner, created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanTokenRows(rows)
+}
+
+func scanTokenRows(rows *sql.Rows) ([]Token, error) {
 	var out []Token
 	for rows.Next() {
 		var t Token
-		var kind string
-		if err := rows.Scan(&t.ID, &t.Owner, &t.Value, &kind, &t.Label, &t.ExpiresAt, &t.CreatedAt); err != nil {
+		var storedVal, kind string
+		if err := rows.Scan(&t.ID, &t.Owner, &storedVal, &t.Prefix, &kind, &t.Label, &t.ExpiresAt, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		t.Kind = TokenKind(kind)
+		if t.Kind == TokenKindInbox {
+			t.Value = storedVal
+		}
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -113,23 +131,51 @@ func (s *TokenStore) Create(owner string, kind TokenKind, label string, expiresA
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	value := base64.RawURLEncoding.EncodeToString(b)
+	rawValue := base64.RawURLEncoding.EncodeToString(b)
+	storedValue := rawValue
+	prefix := ""
+	if kind == TokenKindAPI {
+		storedValue = HashToken(rawValue)
+		prefix = tokenPrefix(rawValue)
+	}
 
 	var exp interface{}
+	var expNS sql.NullString
 	if expiresAt != nil {
-		exp = expiresAt.UTC().Format(time.RFC3339)
+		formatted := expiresAt.UTC().Format(time.RFC3339)
+		exp = formatted
+		expNS = sql.NullString{String: formatted, Valid: true}
 	}
 	var lbl interface{}
+	var lblNS sql.NullString
 	if label != "" {
 		lbl = label
+		lblNS = sql.NullString{String: label, Valid: true}
 	}
-	_, err := s.db.Exec(`
-		INSERT INTO tokens (owner, token, kind, label, expires_at)
-		VALUES (?, ?, ?, ?, ?)`, owner, value, string(kind), lbl, exp)
+	var pfx interface{}
+	if prefix != "" {
+		pfx = prefix
+	}
+	res, err := s.db.Exec(`
+		INSERT INTO tokens (owner, token, token_prefix, kind, label, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, owner, storedValue, pfx, string(kind), lbl, exp)
 	if err != nil {
 		return nil, err
 	}
-	return s.Lookup(value)
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	return &Token{
+		ID:        id,
+		Owner:     owner,
+		Value:     rawValue,
+		Prefix:    prefix,
+		Kind:      kind,
+		Label:     lblNS,
+		ExpiresAt: expNS,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}, nil
 }
 
 func (s *TokenStore) Revoke(id int64, owner string, isAdmin bool) error {
@@ -155,15 +201,21 @@ func (s *TokenStore) Revoke(id int64, owner string, isAdmin bool) error {
 // SetExpiredAt marks a token as expired one hour in the past. For testing only.
 func (s *TokenStore) SetExpiredAt(value string) error {
 	exp := time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
-	_, err := s.db.Exec(`UPDATE tokens SET expires_at=? WHERE token=?`, exp, value)
+	_, err := s.db.Exec(`UPDATE tokens SET expires_at=? WHERE token=? OR token=?`, exp, value, HashToken(value))
 	return err
 }
 
 // Upsert inserts a token with a specific value if it doesn't already exist.
 // Used to seed config-file tokens into the DB at startup.
 func (s *TokenStore) Upsert(owner string, kind TokenKind, label, value string) error {
+	storedValue := value
+	var pfx interface{}
+	if kind == TokenKindAPI {
+		storedValue = HashToken(value)
+		pfx = tokenPrefix(value)
+	}
 	_, err := s.db.Exec(`
-		INSERT OR IGNORE INTO tokens (owner, token, kind, label)
-		VALUES (?, ?, ?, ?)`, owner, value, string(kind), label)
+		INSERT OR IGNORE INTO tokens (owner, token, token_prefix, kind, label)
+		VALUES (?, ?, ?, ?, ?)`, owner, storedValue, pfx, string(kind), label)
 	return err
 }

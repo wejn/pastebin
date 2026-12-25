@@ -88,14 +88,32 @@ func (s *Store) Create(p CreateParams) error {
 		srcToken = *p.SourceTokenID
 	}
 
-	_, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var disabled int
+	err = tx.QueryRow(`SELECT disabled FROM users WHERE username=?`, p.Owner).Scan(&disabled)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && disabled == 1) {
+		return ErrForbidden
+	}
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(`
 		INSERT INTO pastes (id, owner, title, body, filename, content_type, file_path, file_size, public, expires_at, source_token_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.Owner, nullStr(p.Title), nullStr(p.Body),
 		nullStr(p.Filename), nullStr(p.ContentType), nullStr(p.FilePath),
 		nullInt(p.FileSize), boolToInt(p.Public), expiresAt, srcToken,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Get returns a paste visible to the given user: owner, public, or explicitly shared.
@@ -124,6 +142,11 @@ func (s *Store) AddShare(pasteID, requester, grantee string, isAdmin bool) error
 	}
 	if !isAdmin && p.Owner != requester {
 		return ErrForbidden
+	}
+	if !isAdmin {
+		if _, err := checkExpiry(p); err != nil {
+			return err
+		}
 	}
 	_, err = s.db.Exec(
 		`INSERT OR IGNORE INTO paste_shares (paste_id, username) VALUES (?, ?)`,
@@ -239,11 +262,13 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 	case p.Owner == "" && p.SharedWith == "":
 		rows, err = s.db.Query(base+` ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Limit, p.Offset)
 	case p.SharedWith != "":
+		now := time.Now().UTC().Format(time.RFC3339)
 		rows, err = s.db.Query(base+`
 			WHERE p.owner=?
-			   OR EXISTS (SELECT 1 FROM paste_shares WHERE paste_id=p.id AND username=?)
+			   OR (EXISTS (SELECT 1 FROM paste_shares WHERE paste_id=p.id AND username=?)
+			       AND (p.expires_at IS NULL OR p.expires_at >= ?))
 			ORDER BY p.created_at DESC LIMIT ? OFFSET ?`,
-			p.SharedWith, p.SharedWith, p.Limit, p.Offset)
+			p.SharedWith, p.SharedWith, now, p.Limit, p.Offset)
 	default:
 		rows, err = s.db.Query(base+` WHERE p.owner=? ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Owner, p.Limit, p.Offset)
 	}
@@ -304,41 +329,98 @@ func (s *Store) Delete(id, owner string, isAdmin bool) (*Paste, error) {
 }
 
 func (s *Store) PurgeExpired() (int64, error) {
-	// Fetch file paths (current + archived revisions) before deleting so we can clean up disk
-	rows, err := s.db.Query(`
-		SELECT file_path FROM pastes
-		WHERE expires_at IS NOT NULL
-		  AND expires_at < strftime('%Y-%m-%dT%H:%M:%SZ','now')
-		  AND file_path IS NOT NULL
-		UNION ALL
-		SELECT r.file_path FROM paste_revisions r JOIN pastes p ON p.id = r.paste_id
-		WHERE p.expires_at IS NOT NULL
-		  AND p.expires_at < strftime('%Y-%m-%dT%H:%M:%SZ','now')
-		  AND r.file_path IS NOT NULL`)
-
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	var paths []string
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err == nil && p != "" {
-			paths = append(paths, p)
-		}
-	}
-	rows.Close()
+	defer tx.Rollback()
 
-	res, err := s.db.Exec(`
-		DELETE FROM pastes
+	cutoff := time.Now().UTC().Format(time.RFC3339)
+	idRows, err := tx.Query(`
+		SELECT id FROM pastes
 		WHERE expires_at IS NOT NULL
-		  AND expires_at < strftime('%Y-%m-%dT%H:%M:%SZ','now')`)
+		  AND expires_at < ?`, cutoff)
 	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for idRows.Next() {
+		var id string
+		if err := idRows.Scan(&id); err != nil {
+			idRows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := idRows.Err(); err != nil {
+		idRows.Close()
+		return 0, err
+	}
+	idRows.Close()
+
+	if len(ids) == 0 {
+		return 0, tx.Commit()
+	}
+
+	// Collect file paths and delete in chunks so we never hit SQLite bind parameter limits.
+	var paths []string
+	var totalDeleted int64
+	const chunkSize = 200
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		placeholders := make([]byte, 0, len(chunk)*2)
+		args := make([]interface{}, len(chunk))
+		for i, id := range chunk {
+			if i > 0 {
+				placeholders = append(placeholders, ',')
+			}
+			placeholders = append(placeholders, '?')
+			args[i] = id
+		}
+		ph := string(placeholders)
+
+		doubleArgs := make([]interface{}, 0, len(args)*2)
+		doubleArgs = append(doubleArgs, args...)
+		doubleArgs = append(doubleArgs, args...)
+		pRows, err := tx.Query(`
+			SELECT file_path FROM pastes WHERE id IN (`+ph+`) AND file_path IS NOT NULL
+			UNION ALL
+			SELECT file_path FROM paste_revisions WHERE paste_id IN (`+ph+`) AND file_path IS NOT NULL`,
+			doubleArgs...)
+		if err != nil {
+			return 0, err
+		}
+		for pRows.Next() {
+			var p string
+			if err := pRows.Scan(&p); err == nil && p != "" {
+				paths = append(paths, p)
+			}
+		}
+		if err := pRows.Err(); err != nil {
+			pRows.Close()
+			return 0, err
+		}
+		pRows.Close()
+
+		res, err := tx.Exec(`DELETE FROM pastes WHERE id IN (`+ph+`)`, args...)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		totalDeleted += n
+	}
+
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	for _, p := range paths {
 		os.Remove(p)
 	}
-	return res.RowsAffected()
+	return totalDeleted, nil
 }
 
 // SetExpiry directly sets the expiry time on a paste. Primarily for testing.
@@ -352,6 +434,9 @@ func (s *Store) SetExpiry(id string, t time.Time) error {
 // If the paste already has a future expiry, days are added to that; if it has
 // no expiry or has already expired, the new expiry is set from now.
 func (s *Store) ExtendExpiry(id, owner string, days int, isAdmin bool) error {
+	if days <= 0 || days > 3650 {
+		return fmt.Errorf("days must be between 1 and 3650")
+	}
 	p, err := s.getByID(id)
 	if err != nil {
 		return err
@@ -360,13 +445,19 @@ func (s *Store) ExtendExpiry(id, owner string, days int, isAdmin bool) error {
 		return ErrForbidden
 	}
 
-	base := time.Now().UTC()
+	now := time.Now().UTC()
+	base := now
 	if p.ExpiresAt.Valid {
 		if exp, err := time.Parse(time.RFC3339, p.ExpiresAt.String); err == nil && exp.After(base) {
 			base = exp
 		}
 	}
-	newExpiry := base.Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
+	target := base.Add(time.Duration(days) * 24 * time.Hour)
+	maxExpiry := now.AddDate(100, 0, 0)
+	if target.After(maxExpiry) {
+		target = maxExpiry
+	}
+	newExpiry := target.Format(time.RFC3339)
 
 	_, err = s.db.Exec(`UPDATE pastes SET expires_at=? WHERE id=?`, newExpiry, id)
 	return err
@@ -426,6 +517,11 @@ type UpdateParams struct {
 	// revision (binary edits). When set, PrevBody is ignored.
 	PrevFilePath string
 	PrevFileSize int64
+	// MaxRevisions, when > 0, prunes the oldest revisions beyond this count.
+	MaxRevisions int
+	// PrunedFiles, when non-nil, receives on-disk archive paths of pruned revisions
+	// so the caller can remove them after commit.
+	PrunedFiles *[]string
 }
 
 // Update updates a paste's metadata (and body for legacy rows), optionally
@@ -459,6 +555,7 @@ func (s *Store) Update(id, requester string, isAdmin bool, params UpdateParams) 
 		return 0, err
 	}
 
+	var pruned []string
 	if params.SaveRevision {
 		prevCreated := createdAt
 		if updatedAt.Valid && updatedAt.String != "" {
@@ -469,22 +566,59 @@ func (s *Store) Update(id, requester string, isAdmin bool, params UpdateParams) 
 			prevAuthor = updatedBy.String
 		}
 		nextRev := maxRev + 1
-		var revFilePath, revFileSize interface{}
+		var revFilePath, revFileSize, revBodySize interface{}
 		prevBody := params.PrevBody
 		if params.PrevFilePath != "" {
 			revFilePath = params.PrevFilePath
 			revFileSize = params.PrevFileSize
 			prevBody = ""
+			revBodySize = 0
+		} else {
+			revBodySize = len(prevBody)
 		}
 		_, err = tx.Exec(`
-			INSERT INTO paste_revisions (paste_id, rev, title, filename, content_type, body, edited_by, created_at, file_path, file_size)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, nextRev, curTitle, curFilename, curContentType, prevBody, prevAuthor, prevCreated, revFilePath, revFileSize,
+			INSERT INTO paste_revisions (paste_id, rev, title, filename, content_type, body, edited_by, created_at, file_path, file_size, body_size)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, nextRev, curTitle, curFilename, curContentType, prevBody, prevAuthor, prevCreated, revFilePath, revFileSize, revBodySize,
 		)
 		if err != nil {
 			return 0, err
 		}
 		maxRev = nextRev
+
+		if params.MaxRevisions > 0 {
+			rows, err := tx.Query(`
+				SELECT id, file_path FROM paste_revisions
+				WHERE paste_id=?
+				ORDER BY rev DESC
+				LIMIT -1 OFFSET ?`, id, params.MaxRevisions)
+			if err != nil {
+				return 0, err
+			}
+			var dropIDs []int64
+			for rows.Next() {
+				var rid int64
+				var fp sql.NullString
+				if err := rows.Scan(&rid, &fp); err != nil {
+					rows.Close()
+					return 0, err
+				}
+				dropIDs = append(dropIDs, rid)
+				if fp.Valid && fp.String != "" {
+					pruned = append(pruned, fp.String)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			rows.Close()
+			for _, rid := range dropIDs {
+				if _, err := tx.Exec(`DELETE FROM paste_revisions WHERE id=?`, rid); err != nil {
+					return 0, err
+				}
+			}
+		}
 	}
 
 	nullStr := func(v string) interface{} {
@@ -530,14 +664,64 @@ func (s *Store) Update(id, requester string, isAdmin bool, params UpdateParams) 
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	if params.PrunedFiles != nil && len(pruned) > 0 {
+		*params.PrunedFiles = append(*params.PrunedFiles, pruned...)
+	}
 	return maxRev + 1, nil
+}
+
+// DeleteRevisions removes all archived revisions for a paste inside a transaction.
+// Archived on-disk files are returned so the caller can remove them after commit.
+func (s *Store) DeleteRevisions(pasteID, requester string, isAdmin bool) ([]string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var owner string
+	err = tx.QueryRow(`SELECT owner FROM pastes WHERE id=?`, pasteID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !isAdmin && owner != requester {
+		return nil, ErrForbidden
+	}
+
+	rows, err := tx.Query(`SELECT file_path FROM paste_revisions WHERE paste_id=? AND file_path IS NOT NULL`, pasteID)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err == nil && p != "" {
+			paths = append(paths, p)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	if _, err := tx.Exec(`DELETE FROM paste_revisions WHERE paste_id=?`, pasteID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return paths, nil
 }
 
 // ListRevisions returns metadata for all archived revisions of a paste, newest first.
 func (s *Store) ListRevisions(pasteID string) ([]RevisionMeta, error) {
 	rows, err := s.db.Query(`
 		SELECT rev, title, filename, content_type, edited_by, created_at,
-		       COALESCE(file_size, length(CAST(body AS BLOB))), file_path IS NOT NULL
+		       COALESCE(file_size, body_size, length(CAST(body AS BLOB))), file_path IS NOT NULL
 		FROM paste_revisions
 		WHERE paste_id=?
 		ORDER BY rev DESC`, pasteID)
@@ -631,7 +815,7 @@ func checkExpiry(p *Paste) (*Paste, error) {
 	}
 	exp, err := time.Parse(time.RFC3339, p.ExpiresAt.String)
 	if err != nil {
-		return p, nil
+		return nil, ErrExpired
 	}
 	if time.Now().After(exp) {
 		return nil, ErrExpired
@@ -654,7 +838,13 @@ func (s *Store) Count(owner, sharedWith string) (int, error) {
 	case owner == "" && sharedWith == "":
 		err = s.db.QueryRow(`SELECT COUNT(*) FROM pastes`).Scan(&n)
 	case sharedWith != "":
-		err = s.db.QueryRow(`SELECT COUNT(*) FROM pastes WHERE owner=? OR id IN (SELECT paste_id FROM paste_shares WHERE username=?)`, sharedWith, sharedWith).Scan(&n)
+		now := time.Now().UTC().Format(time.RFC3339)
+		err = s.db.QueryRow(`
+			SELECT COUNT(*) FROM pastes p
+			WHERE p.owner=?
+			   OR (EXISTS (SELECT 1 FROM paste_shares WHERE paste_id=p.id AND username=?)
+			       AND (p.expires_at IS NULL OR p.expires_at >= ?))`,
+			sharedWith, sharedWith, now).Scan(&n)
 	default:
 		err = s.db.QueryRow(`SELECT COUNT(*) FROM pastes WHERE owner=?`, owner).Scan(&n)
 	}
