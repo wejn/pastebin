@@ -1218,6 +1218,7 @@ func TestAdminIndex_Layout(t *testing.T) {
 	imgCard := sliceCard(imgPR.ID)
 	for _, want := range []string{
 		`/p/` + imgPR.ID + `/raw`,
+		`/p/` + imgPR.ID + `?rename=1`,
 		`/admin/paste/` + imgPR.ID + `/share`,
 		`/admin/paste/` + imgPR.ID + `/extend`,
 		`/admin/paste/` + imgPR.ID + `/delete`,

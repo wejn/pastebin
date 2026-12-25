@@ -204,6 +204,7 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
     <a class="btn" href="/p/{{.ID}}/download" title="download"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0018 9h-1.26A8 8 0 103 16.29"/></svg>&nbsp;download</a>
     <button class="qr-btn" onclick="openQR()" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
     {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}<button class="qr-btn" id="edit-toggle-btn" onclick="toggleEditor()" title="edit paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</button>{{end}}
+    {{if and .IsOwner (not .IsEditable) (eq .ViewingRev 0)}}<button class="qr-btn" id="rename-toggle-btn" onclick="toggleRename()" title="rename / edit title"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> rename</button>{{end}}
     {{if and .IsOwner .IsEditableImage (eq .ViewingRev 0)}}<button class="qr-btn" id="annotate-toggle-btn" onclick="pbinImageEditor.toggle()" title="crop, annotate, redact"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> annotate</button>{{end}}
     {{if and .IsOwner (gt .RevisionCount 0)}}<button class="qr-btn{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} active{{end}}" id="history-toggle-btn" onclick="toggleHistory()" title="revision history"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> history (v{{.CurrentRev}})</button>{{end}}
     {{if .IsOwner}}<form class="delete-form" method="post" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('Delete this paste?')"><button class="delete-btn" type="submit" title="delete paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg></button></form>{{end}}
@@ -218,6 +219,7 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
     {{end}}
     <button class="qr-btn" onclick="openQR()" title="show QR code"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="4" height="4"/><line x1="21" y1="14" x2="21" y2="14"/><line x1="21" y1="19" x2="21" y2="21"/><line x1="19" y1="21" x2="21" y2="21"/></svg> QR</button>
     {{if and .IsOwner .IsEditable (eq .ViewingRev 0)}}<button class="qr-btn" id="edit-toggle-btn" onclick="toggleEditor()" title="edit paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> edit</button>{{end}}
+    {{if and .IsOwner (not .IsEditable) (eq .ViewingRev 0)}}<button class="qr-btn" id="rename-toggle-btn" onclick="toggleRename()" title="rename / edit title"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> rename</button>{{end}}
     {{if and .IsOwner (gt .RevisionCount 0)}}<button class="qr-btn{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} active{{end}}" id="history-toggle-btn" onclick="toggleHistory()" title="revision history"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> history (v{{.CurrentRev}})</button>{{end}}
     {{if .IsOwner}}<form class="delete-form" method="post" action="/admin/paste/{{.ID}}/delete" onsubmit="return confirm('Delete this paste?')"><button class="delete-btn" type="submit" title="delete paste"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg></button></form>{{end}}
   </div>
@@ -291,6 +293,21 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
       <button class="edit-cancel-btn" onclick="closeEditor()">cancel</button>
       <span class="edit-status" id="edit-status"></span>
       <span class="edit-hint">Ctrl/⌘+S to save</span>
+    </div>
+  </div>
+  {{end}}
+
+  {{if and .IsOwner (not .IsEditable) (eq .ViewingRev 0)}}
+  <div class="edit-panel" id="rename-panel">
+    <div class="edit-row">
+      <input type="text" id="rename-title" value="{{if .Title.Valid}}{{.Title.String}}{{end}}" placeholder="title (optional)">
+      {{if .FilePath.Valid}}<input type="text" id="rename-filename" value="{{if .Filename.Valid}}{{.Filename.String}}{{end}}" placeholder="filename">{{end}}
+    </div>
+    <div class="edit-row">
+      <button class="edit-save-btn" id="rename-save-btn" onclick="saveRename()">save</button>
+      <button class="edit-cancel-btn" onclick="closeRename()">cancel</button>
+      <span class="edit-status" id="rename-status"></span>
+      <span class="edit-hint">Enter or Ctrl/⌘+S to save</span>
     </div>
   </div>
   {{end}}
@@ -547,6 +564,63 @@ async function saveEdit() {
   }
 }
 
+function openRename() {
+  const panel = document.getElementById('rename-panel');
+  const btn = document.getElementById('rename-toggle-btn');
+  if (!panel) return;
+  panel.classList.add('open');
+  if (btn) btn.classList.add('active');
+  const input = document.getElementById('rename-title');
+  if (input) input.focus();
+}
+
+function closeRename() {
+  const panel = document.getElementById('rename-panel');
+  const btn = document.getElementById('rename-toggle-btn');
+  if (!panel) return;
+  panel.classList.remove('open');
+  if (btn) btn.classList.remove('active');
+  const st = document.getElementById('rename-status');
+  if (st) { st.textContent = ''; st.className = 'edit-status'; }
+}
+
+function toggleRename() {
+  const panel = document.getElementById('rename-panel');
+  if (!panel) return;
+  if (panel.classList.contains('open')) closeRename();
+  else openRename();
+}
+
+async function saveRename() {
+  const btn = document.getElementById('rename-save-btn');
+  const status = document.getElementById('rename-status');
+  const titleEl = document.getElementById('rename-title');
+  const fnEl = document.getElementById('rename-filename');
+  btn.disabled = true;
+  status.className = 'edit-status';
+  status.textContent = 'saving...';
+
+  const fd = new FormData();
+  fd.append('title', titleEl ? titleEl.value : '');
+  if (fnEl) fd.append('filename', fnEl.value);
+
+  try {
+    const r = await fetch('/api/paste/' + _PASTE_ID, {method: 'PUT', body: fd});
+    const data = await r.json();
+    if (r.ok) {
+      location.href = '/p/' + _PASTE_ID;
+    } else {
+      status.className = 'edit-status err';
+      status.textContent = 'error: ' + (data.error || r.status);
+      btn.disabled = false;
+    }
+  } catch (e) {
+    status.className = 'edit-status err';
+    status.textContent = 'error: ' + e.message;
+    btn.disabled = false;
+  }
+}
+
 async function restoreRev(rev) {
   if (!confirm('Restore revision v' + rev + '? The current version will be saved in history.')) return;
   const r = await fetch('/api/paste/' + _PASTE_ID + '/restore/' + rev, {method: 'POST'});
@@ -564,17 +638,32 @@ document.addEventListener('keydown', e => {
     closeQR();
     const ep = document.getElementById('edit-panel');
     if (ep && ep.classList.contains('open')) closeEditor();
+    const rp = document.getElementById('rename-panel');
+    if (rp && rp.classList.contains('open')) closeRename();
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     const ep = document.getElementById('edit-panel');
     if (ep && ep.classList.contains('open')) {
       e.preventDefault();
       saveEdit();
+      return;
     }
+    const rp = document.getElementById('rename-panel');
+    if (rp && rp.classList.contains('open')) {
+      e.preventDefault();
+      saveRename();
+    }
+  }
+  if (e.key === 'Enter' && (e.target.id === 'rename-title' || e.target.id === 'rename-filename')) {
+    e.preventDefault();
+    saveRename();
   }
 });
 {{if .EditOnLoad}}
 document.addEventListener('DOMContentLoaded', openEditor);
+{{end}}
+{{if .RenameOnLoad}}
+document.addEventListener('DOMContentLoaded', openRename);
 {{end}}
 </script>
 

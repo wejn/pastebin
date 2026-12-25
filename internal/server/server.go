@@ -544,16 +544,85 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if !isEditableText(paste) {
-		jsonErr(w, http.StatusUnprocessableEntity, "paste is not editable text")
-		return
-	}
-
 	if err := r.ParseMultipartForm(s.cfg.MaxFileSize + 1024); err != nil {
 		if err2 := r.ParseForm(); err2 != nil {
 			jsonErr(w, http.StatusBadRequest, "cannot parse request")
 			return
 		}
+	}
+
+	if !isEditableText(paste) {
+		if postFormHas(r, "body") {
+			jsonErr(w, http.StatusUnprocessableEntity, "paste is not editable text")
+			return
+		}
+		titleVal, hasTitle := postFormField(r, "title")
+		fnVal, hasFilename := postFormField(r, "filename")
+		if !hasTitle && !hasFilename {
+			jsonErr(w, http.StatusBadRequest, "provide title or filename")
+			return
+		}
+
+		newTitle := paste.Title.String
+		if hasTitle {
+			newTitle = strings.TrimSpace(titleVal)
+		}
+
+		newFilename := paste.Filename.String
+		if hasFilename {
+			trimmed := strings.TrimSpace(fnVal)
+			if trimmed != "" {
+				clean := sanitizeFilename(trimmed)
+				if clean == "" {
+					jsonErr(w, http.StatusBadRequest, "invalid filename")
+					return
+				}
+				// Guard against turning a binary paste into a falsely-detected text paste.
+				hypothetical := *paste
+				hypothetical.Filename = sql.NullString{String: clean, Valid: true}
+				if isEditableText(&hypothetical) {
+					jsonErr(w, http.StatusUnprocessableEntity, "cannot rename binary paste to a text filename")
+					return
+				}
+				newFilename = clean
+			}
+		}
+
+		changed := newTitle != paste.Title.String || newFilename != paste.Filename.String
+		if !changed {
+			revCount, _ := s.store.CountRevisions(id)
+			jsonOK(w, map[string]interface{}{
+				"ok":      true,
+				"id":      paste.ID,
+				"changed": false,
+				"rev":     revCount + 1,
+				"url":     s.baseURL(r) + "/p/" + paste.ID,
+			})
+			return
+		}
+
+		newRev, err := s.store.Update(id, user.Username, user.IsAdmin, store.UpdateParams{
+			Title:        newTitle,
+			Filename:     newFilename,
+			ContentType:  paste.ContentType.String,
+			FileSize:     paste.FileSize.Int64,
+			Body:         nil,
+			EditedBy:     user.Username,
+			SaveRevision: false,
+		})
+		if err != nil {
+			jsonErr(w, storeStatus(err), err.Error())
+			return
+		}
+
+		jsonOK(w, map[string]interface{}{
+			"ok":      true,
+			"id":      paste.ID,
+			"changed": true,
+			"rev":     newRev,
+			"url":     s.baseURL(r) + "/p/" + paste.ID,
+		})
+		return
 	}
 
 	curBody, err := readPasteText(paste)
@@ -907,6 +976,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		MarkdownHTML   template.HTML
 		RawEditText    string
 		EditOnLoad     bool
+		RenameOnLoad   bool
 		SharedWith     []string
 		ImageMeta      *imageMetadata
 		HlLang         string
@@ -1105,6 +1175,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	view.EditOnLoad = view.IsOwner && view.IsEditable && view.ViewingRev == 0 && truthy(q.Get("edit"))
+	view.RenameOnLoad = view.IsOwner && !view.IsEditable && view.ViewingRev == 0 && truthy(q.Get("rename"))
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "paste.html", view)

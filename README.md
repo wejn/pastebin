@@ -108,13 +108,13 @@ Response: `{"id": "abc12345", "url": "https://example.com/p/abc12345"}`
 
 ### PUT /api/paste/:id
 
-Edit a text-based paste in place (owner or admin only). Archives the previous version in `paste_revisions` when anything changes. Accepts `multipart/form-data` or `application/x-www-form-urlencoded`.
+Edit a text-based paste in place, or rename (`title` and/or `filename`) any paste including images and binary files (owner or admin only). For text pastes, archives the previous version in `paste_revisions` when anything changes. Accepts `multipart/form-data` or `application/x-www-form-urlencoded`.
 
 | Field | Type | Notes |
 |---|---|---|
-| `body` | string | Updated text content (must be printable text, within `max_file_size`) |
+| `body` | string | Updated text content (text pastes only; must be printable text, within `max_file_size`) |
 | `title` | string | Optional updated title |
-| `filename` | string | Optional updated filename/extension (e.g. `notes.md`; must be text-based) |
+| `filename` | string | Optional updated filename/extension (e.g. `notes.md` or `photo.png`) |
 
 Response: `{"ok": true, "id": "abc12345", "changed": true, "rev": 2, "url": "..."}`
 
@@ -191,7 +191,7 @@ pbin -x 7 file.txt                     # expires in 7 days
 pbin --id-only file.txt                # print only the paste ID
 git diff | pbin -t "current diff"
 
-# Edit (text pastes)
+# Edit (text pastes) or rename (any paste, including images/binaries)
 pbin edit abc12345                     # open in $VISUAL / $EDITOR
 pbin edit abc12345 updated.md          # replace content from file
 echo "new" | pbin edit abc12345        # replace content from stdin
@@ -222,7 +222,7 @@ If only `PBIN_INBOX_TOKEN` is set (no `PBIN_TOKEN`), the CLI operates in inbox-o
 | `/p/:id/download` | Forced download (`Content-Disposition: attachment`). |
 | `/p/:id/qr` | QR code PNG (256px) encoding the paste URL. `?for=view\|raw\|download` selects target. Same access rules as viewing. |
 
-Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index. Image pastes offer an **annotate** button (see below). Text-based pastes also offer an inline **edit** button and (once edited) an owner/admin-only **history** panel with revision viewing, unified diffs, and non-destructive restore. A QR button opens a modal with tabs for view / raw / download.
+Logged-in owners see visibility and sharing badges on the paste view, and can toggle public/private inline without returning to the admin index. Image pastes offer an **annotate** button (see below). Non-text pastes (images, binary files, etc.) offer a **rename** button to change title and filename without creating a revision. Text-based pastes also offer an inline **edit** button and (once edited) an owner/admin-only **history** panel with revision viewing, unified diffs, and non-destructive restore. A QR button opens a modal with tabs for view / raw / download.
 
 ---
 
