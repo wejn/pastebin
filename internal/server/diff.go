@@ -18,7 +18,7 @@ type diffLine struct {
 	text string
 }
 
-const maxLCSLines = 3000
+const maxLCSLines = 1500
 
 // unifiedDiff produces a standard unified diff between oldText and newText.
 // Returns "" if the two texts are identical.
@@ -147,9 +147,9 @@ func lcsDiff(a, b []string) []diffLine {
 	m, n := len(am), len(bm)
 
 	if m > 0 && n > 0 {
-		dp := make([][]int, m+1)
+		dp := make([][]int32, m+1)
 		for i := range dp {
-			dp[i] = make([]int, n+1)
+			dp[i] = make([]int32, n+1)
 		}
 		for i := m - 1; i >= 0; i-- {
 			for j := n - 1; j >= 0; j-- {

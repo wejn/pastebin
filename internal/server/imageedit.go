@@ -262,7 +262,7 @@ func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, paste 
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, rev.Filename.String))
+	w.Header().Set("Content-Disposition", formatContentDisposition("inline", rev.Filename.String))
 	io.Copy(w, f)
 }
 

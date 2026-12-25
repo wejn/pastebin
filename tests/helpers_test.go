@@ -31,6 +31,7 @@ import (
 type harness struct {
 	t   *testing.T
 	srv *httptest.Server
+	s   *server.Server
 	db  interface{ Close() error }
 	st  *store.Store
 	ts  *store.TokenStore
@@ -115,6 +116,7 @@ func newHarnessWithSessionTTL(t *testing.T, sessionTTLDays int) *harness {
 	return &harness{
 		t:          t,
 		srv:        hs,
+		s:          srv,
 		st:         st,
 		ts:         ts,
 		us:         us,

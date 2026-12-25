@@ -110,7 +110,7 @@ func TestMarkdownRendering(t *testing.T) {
 		body := readBody(resp)
 		for _, want := range []string{
 			`<article class="md-body" id="md-body">`,
-			`<h1 id="hello-world">Hello World</h1>`,
+			`<h1 id="md-hello-world">Hello World</h1>`,
 			`<strong>bold</strong>`,
 			`href="https://example.com"`,
 			`rel="nofollow`,
@@ -168,7 +168,7 @@ func TestMarkdownRendering(t *testing.T) {
 		defer resp.Body.Close()
 		h.assertStatus(resp, http.StatusOK)
 		body := readBody(resp)
-		if !strings.Contains(body, `<h2 id="from-body">From Body</h2>`) || !strings.Contains(body, `<em>italic</em>`) {
+		if !strings.Contains(body, `<h2 id="md-from-body">From Body</h2>`) || !strings.Contains(body, `<em>italic</em>`) {
 			t.Errorf("expected rendered markdown from body+filename, got: %s", truncate(body, 600))
 		}
 	})
@@ -219,7 +219,7 @@ func TestMarkdownRendering(t *testing.T) {
 				t.Errorf("sanitized markdown article should not contain %q\narticle: %s", forbidden, article)
 			}
 		}
-		if !strings.Contains(article, `<h1 id="safe-heading">Safe Heading</h1>`) {
+		if !strings.Contains(article, `<h1 id="md-safe-heading">Safe Heading</h1>`) {
 			t.Errorf("safe heading should still be rendered\narticle: %s", article)
 		}
 	})
@@ -258,7 +258,7 @@ func TestPasteEdit(t *testing.T) {
 		if !strings.Contains(html, "<h1>Updated Title</h1>") {
 			t.Errorf("expected updated title in view")
 		}
-		if !strings.Contains(html, `<h1 id="updated-guide">Updated Guide</h1>`) {
+		if !strings.Contains(html, `<h1 id="md-updated-guide">Updated Guide</h1>`) {
 			t.Errorf("expected paste renamed to .md to render as markdown")
 		}
 

@@ -9,14 +9,40 @@ import (
 
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
+
+// prefixHeadingIDs prefixes auto-generated heading IDs with "md-" so rendered
+// Markdown can never clobber page DOM IDs (e.g. #qr-overlay, #edit-panel).
+type prefixHeadingIDs struct{}
+
+func (prefixHeadingIDs) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering && n.Kind() == ast.KindHeading {
+			if id, ok := n.AttributeString("id"); ok {
+				if b, ok := id.([]byte); ok && !bytes.HasPrefix(b, []byte("md-")) {
+					prefixed := make([]byte, 0, 3+len(b))
+					prefixed = append(prefixed, "md-"...)
+					prefixed = append(prefixed, b...)
+					n.SetAttributeString("id", prefixed)
+				}
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+}
 
 var (
 	mdEngine = goldmark.New(
 		goldmark.WithExtensions(extension.GFM),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+		goldmark.WithParserOptions(
+			parser.WithAutoHeadingID(),
+			parser.WithASTTransformers(util.Prioritized(prefixHeadingIDs{}, 1000)),
+		),
 	)
 	mdSanitizer = newMarkdownSanitizer()
 )
@@ -38,8 +64,8 @@ func newMarkdownSanitizer() *bluemonday.Policy {
 		"sub", "sup", "kbd", "abbr", "div", "span",
 	)
 
-	// Heading IDs for in-page anchor links.
-	p.AllowAttrs("id").Matching(regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)).
+	// Heading IDs for in-page anchor links (prefixed to avoid DOM collisions).
+	p.AllowAttrs("id").Matching(regexp.MustCompile(`^md-[a-zA-Z0-9_-]+$`)).
 		OnElements("h1", "h2", "h3", "h4", "h5", "h6")
 
 	// Language class on fenced code blocks for highlight.js.
@@ -62,6 +88,7 @@ func newMarkdownSanitizer() *bluemonday.Policy {
 	p.AllowAttrs("href").Matching(regexp.MustCompile(`^(https?://|mailto:|#)`)).OnElements("a")
 	p.AllowAttrs("title").OnElements("a", "abbr")
 	p.RequireNoFollowOnLinks(true)
+	p.RequireNoReferrerOnLinks(true)
 	p.AddTargetBlankToFullyQualifiedLinks(true)
 
 	return p

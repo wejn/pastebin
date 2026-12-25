@@ -1,8 +1,10 @@
 package tests
 
 import (
+	"bytes"
 	"fmt"
 	"image/color"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -304,6 +306,88 @@ func TestSecurityAudit_UploadsAndConcurrency(t *testing.T) {
 		}
 		if len(revs) != 8 {
 			t.Errorf("expected 8 archived revisions from 8 concurrent unique edits, got %d", len(revs))
+		}
+	})
+}
+
+func TestSecurityAudit_HeadersLogsMarkdownAndBinary(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	t.Run("security headers and private Cache-Control", func(t *testing.T) {
+		_, priv := h.createPasteAPI(h.aliceToken, pasteOpts{body: "private secret"})
+		_, pub := h.createPasteAPI(h.aliceToken, pasteOpts{body: "public text", public: true})
+
+		for _, path := range []string{"/p/" + priv.ID, "/p/" + priv.ID + "/raw", "/p/" + priv.ID + "/download", "/p/" + priv.ID + "/qr", "/admin"} {
+			r := h.get(aliceSession, path)
+			r.Body.Close()
+			h.assertStatus(r, http.StatusOK)
+			h.assertHeader(r, "X-Content-Type-Options", "nosniff")
+			h.assertHeader(r, "X-Frame-Options", "DENY")
+			h.assertHeader(r, "Referrer-Policy", "no-referrer")
+			h.assertHeader(r, "Cache-Control", "private, no-store")
+		}
+
+		pubQR := h.get(nil, "/p/"+pub.ID+"/qr")
+		pubQR.Body.Close()
+		h.assertStatus(pubQR, http.StatusOK)
+		h.assertHeader(pubQR, "Cache-Control", "public, max-age=3600")
+	})
+
+	t.Run("UTF-8 filename uses RFC 5987 filename* in Content-Disposition", func(t *testing.T) {
+		png := makePNG(t, 4, 4, color.RGBA{0, 0, 255, 255})
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "café.png", fileContent: png, fileType: "image/png",
+		})
+		r := h.get(aliceSession, "/p/"+pr.ID+"/download")
+		r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+		h.assertHeader(r, "Content-Disposition", `filename="caf__.png"`)
+		h.assertHeader(r, "Content-Disposition", `filename*=UTF-8''caf%C3%A9.png`)
+	})
+
+	t.Run("loggingMiddleware redacts /inbox/ token", func(t *testing.T) {
+		var buf bytes.Buffer
+		h.s.SetLogger(log.New(&buf, "", 0))
+		r := h.get(nil, "/inbox/"+h.inboxToken)
+		r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+		logged := buf.String()
+		if strings.Contains(logged, h.inboxToken) {
+			t.Errorf("access log leaked inbox token: %q", logged)
+		}
+		if !strings.Contains(logged, "/inbox/[redacted]") {
+			t.Errorf("expected /inbox/[redacted] in access log, got: %q", logged)
+		}
+	})
+
+	t.Run("markdown heading IDs are prefixed and links include noreferrer", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "doc.md",
+			body:     "# qr-overlay\n\n[ext](https://example.com)\n",
+			public:   true,
+		})
+		r := h.get(nil, "/p/"+pr.ID)
+		defer r.Body.Close()
+		body := readBody(r)
+		if !strings.Contains(body, `id="md-qr-overlay"`) {
+			t.Errorf("expected prefixed heading id md-qr-overlay")
+		}
+		if !strings.Contains(body, `noreferrer`) {
+			t.Errorf("expected noreferrer on external markdown link")
+		}
+	})
+
+	t.Run("NUL byte marks content as binary (not editable text)", func(t *testing.T) {
+		// Mostly ASCII with a single NUL byte (< 5%)
+		payload := strings.Repeat("A", 100) + "\x00" + strings.Repeat("B", 100)
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: payload})
+		p, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.ContentType.String != "application/octet-stream" || !strings.HasSuffix(p.FilePath.String, ".bin") {
+			t.Errorf("expected binary classification for NUL-containing payload, got ct=%q path=%q", p.ContentType.String, p.FilePath.String)
 		}
 	})
 }

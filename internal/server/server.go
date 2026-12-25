@@ -196,7 +196,54 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 func (s *Server) SetLogger(l *log.Logger) { s.logger = l }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.loggingMiddleware(s.csrf.Handler(s.mux)).ServeHTTP(w, r)
+	s.loggingMiddleware(s.securityHeadersMiddleware(s.csrf.Handler(s.mux))).ServeHTTP(w, r)
+}
+
+func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func redactRequestURI(uri string) string {
+	if strings.HasPrefix(uri, "/inbox/") {
+		return "/inbox/[redacted]"
+	}
+	return uri
+}
+
+func formatContentDisposition(dispType, name string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == 0 {
+			return -1
+		}
+		return r
+	}, name)
+
+	var ascii strings.Builder
+	nonASCII := false
+	for i := 0; i < len(clean); i++ {
+		b := clean[i]
+		if b >= 0x80 {
+			nonASCII = true
+			ascii.WriteByte('_')
+		} else if b == '\\' || b == '"' {
+			ascii.WriteByte('\\')
+			ascii.WriteByte(b)
+		} else {
+			ascii.WriteByte(b)
+		}
+	}
+
+	out := dispType + `; filename="` + ascii.String() + `"`
+	if nonASCII {
+		encoded := strings.ReplaceAll(url.QueryEscape(clean), "+", "%20")
+		out += "; filename*=UTF-8''" + encoded
+	}
+	return out
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data any) {
@@ -240,7 +287,7 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 		}
 		s.logger.Printf("%s %s %d %s %s",
 			r.Method,
-			r.URL.RequestURI(),
+			redactRequestURI(r.URL.RequestURI()),
 			status,
 			time.Since(start).Round(time.Millisecond),
 			r.RemoteAddr,
@@ -1167,6 +1214,13 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !paste.Public {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+
+	const maxInlineRenderBytes = 2 * 1024 * 1024
+	inlineTooLarge := false
+
 	if paste.FilePath.Valid {
 		ct := ""
 		if paste.ContentType.Valid {
@@ -1194,7 +1248,13 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 				looksLikeText = isTextExtension(paste.Filename.String)
 			}
 			if looksLikeText {
-				if data, err := os.ReadFile(paste.FilePath.String); err == nil {
+				if paste.FileSize.Valid && paste.FileSize.Int64 > maxInlineRenderBytes {
+					inlineTooLarge = true
+					paste.FileContent = sql.NullString{
+						String: fmt.Sprintf("(file is %s — too large for inline rendering; use view raw or download)", paste.FormattedSize()),
+						Valid:  true,
+					}
+				} else if data, err := os.ReadFile(paste.FilePath.String); err == nil {
 					paste.FileContent = sql.NullString{String: string(data), Valid: true}
 					fn := ""
 					if paste.Filename.Valid {
@@ -1219,7 +1279,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	view.IsEditable = isEditableText(paste)
+	view.IsEditable = isEditableText(paste) && !inlineTooLarge
 	latestBody := ""
 	if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing {
 		latestBody = paste.FileContent.String
@@ -1305,7 +1365,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		view.DiffToLabel = toLabel
 		view.DiffText = unifiedDiff(fromLabel, toLabel, fromText, toText)
 		view.HlLang = "diff"
-	} else if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing {
+	} else if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing && (!inlineTooLarge || view.ViewingRev > 0) {
 		fn := paste.Filename.String
 		ct := paste.ContentType.String
 		if isMarkdownPaste(fn, ct) {
@@ -1345,6 +1405,9 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		s.serveRevisionRaw(w, r, paste)
 		return
 	}
+	if !paste.Public {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 
 	// Text body takes priority (legacy body-column pastes)
 	if paste.Body.Valid && paste.Body.String != "" {
@@ -1357,14 +1420,14 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 				name = paste.Title.String + ".txt"
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
+			w.Header().Set("Content-Disposition", formatContentDisposition("inline", name))
 		} else {
 			name := paste.ID + ".bin"
 			if paste.Title.Valid && paste.Title.String != "" {
 				name = paste.Title.String + ".bin"
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+			w.Header().Set("Content-Disposition", formatContentDisposition("attachment", name))
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		w.Write(data)
@@ -1410,9 +1473,9 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", serveCT)
 		if looksLikeBinary {
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+			w.Header().Set("Content-Disposition", formatContentDisposition("attachment", name))
 		} else {
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, name))
+			w.Header().Set("Content-Disposition", formatContentDisposition("inline", name))
 		}
 
 		if paste.FileSize.Valid {
@@ -1432,6 +1495,10 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !paste.Public {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 
 	if !paste.FilePath.Valid {
 		// Legacy: body-column paste
@@ -1443,14 +1510,14 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 					name = paste.Title.String + ".txt"
 				}
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+				w.Header().Set("Content-Disposition", formatContentDisposition("attachment", name))
 			} else {
 				name := paste.ID + ".bin"
 				if paste.Title.Valid && paste.Title.String != "" {
 					name = paste.Title.String + ".bin"
 				}
 				w.Header().Set("Content-Type", "application/octet-stream")
-				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+				w.Header().Set("Content-Disposition", formatContentDisposition("attachment", name))
 			}
 			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 			w.Write(data)
@@ -1477,7 +1544,7 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", name))
 	if paste.FileSize.Valid {
 		w.Header().Set("Content-Length", strconv.FormatInt(paste.FileSize.Int64, 10))
 	}
@@ -1512,13 +1579,18 @@ func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="qr-%s-%s.png"`, paste.ID, target))
-	w.Header().Set("Cache-Control", "max-age=3600")
+	if paste.Public {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	w.Write(png)
 }
 
 // ---- Admin -----------------------------------------------------------------
 
 func (s *Server) adminLoginPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "login.html", map[string]string{"Error": ""})
 }
@@ -1601,6 +1673,7 @@ func clientIP(r *http.Request) string {
 }
 
 func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if !s.loginLimiter.allow(clientIP(r)) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -2244,6 +2317,7 @@ func (s *Server) renderUsersOrProfile(w http.ResponseWriter, r *http.Request, us
 // ---- Auth helpers ----------------------------------------------------------
 
 func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.User {
+	w.Header().Set("Cache-Control", "private, no-store")
 	sess := auth.GetSession(r, s.cfg.SecretKey)
 	if sess == nil {
 		http.Redirect(w, r, "/admin/login", http.StatusFound)
@@ -2284,13 +2358,17 @@ func (s *Server) baseURL(r *http.Request) string {
 const hexDumpLimit = 64 * 1024 // 64 KB
 
 // isPrintableText returns true if the string looks like human-readable text.
-// Allows tab, newline, CR, and printable ASCII/UTF-8; rejects if >5% are non-printable.
+// Rejects NUL bytes immediately; allows tab, newline, CR, and printable ASCII/UTF-8;
+// rejects if >5% are non-printable.
 func isPrintableText(s string) bool {
 	if len(s) == 0 {
 		return true
 	}
 	nonPrintable := 0
 	for _, b := range []byte(s) {
+		if b == 0x00 {
+			return false
+		}
 		if b < 0x08 || (b >= 0x0e && b < 0x20 && b != 0x1b) {
 			// Control chars excluding tab(09), LF(0a), CR(0d), ESC(1b)
 			nonPrintable++
@@ -2402,6 +2480,7 @@ func isZipFile(ct sql.NullString, filename sql.NullString) bool {
 
 // zipListing returns an "unzip -l"-style directory listing for the ZIP file at path.
 func zipListing(path string) string {
+	const maxZipEntries = 500
 	r, err := zip.OpenReader(path)
 	if err != nil {
 		return "(could not read zip: " + err.Error() + ")"
@@ -2412,14 +2491,21 @@ func zipListing(path string) string {
 	sb.WriteString("  Length      Date    Time    Name\n")
 	sb.WriteString("---------  ---------- -----   ----\n")
 	var totalSize uint64
-	for _, f := range r.File {
-		t := f.Modified
-		fmt.Fprintf(&sb, "%9d  %04d-%02d-%02d %02d:%02d   %s\n",
-			f.UncompressedSize64,
-			t.Year(), t.Month(), t.Day(),
-			t.Hour(), t.Minute(),
-			f.Name)
+	shown := 0
+	for i, f := range r.File {
 		totalSize += f.UncompressedSize64
+		if i < maxZipEntries {
+			t := f.Modified
+			fmt.Fprintf(&sb, "%9d  %04d-%02d-%02d %02d:%02d   %s\n",
+				f.UncompressedSize64,
+				t.Year(), t.Month(), t.Day(),
+				t.Hour(), t.Minute(),
+				f.Name)
+			shown++
+		}
+	}
+	if len(r.File) > maxZipEntries {
+		fmt.Fprintf(&sb, "... (%d more entries omitted)\n", len(r.File)-shown)
 	}
 	sb.WriteString("---------                     -------\n")
 	count := len(r.File)
