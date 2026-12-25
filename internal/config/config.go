@@ -12,7 +12,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var validUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$`)
+var (
+	validUsernameRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$`)
+	validInboxTokenRe = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+)
 
 // ValidUsername reports whether s is a safe username (alphanumeric, '.', '_', '-',
 // 1-32 chars, no path separators or '..').
@@ -135,11 +138,20 @@ func Load(path string) (*Config, error) {
 	if cfg.UploadsDir == "" {
 		cfg.UploadsDir = "/data/uploads"
 	}
+	if cfg.MaxFileSize < 0 {
+		return nil, fmt.Errorf("max_file_size must not be negative")
+	}
 	if cfg.MaxFileSize == 0 {
 		cfg.MaxFileSize = 25 * 1024 * 1024
 	}
+	if cfg.SessionTTLDays > 3650 {
+		return nil, fmt.Errorf("session_ttl_days must be at most 3650")
+	}
 	if cfg.SessionTTLDays <= 0 {
 		cfg.SessionTTLDays = 7
+	}
+	if cfg.SessionMaxAgeDays > 3650 {
+		return nil, fmt.Errorf("session_max_age_days must be at most 3650")
 	}
 	if cfg.SecretKey == "" {
 		return nil, fmt.Errorf("secret_key is required")
@@ -174,6 +186,12 @@ func Load(path string) (*Config, error) {
 		if u.PasswordHash == "" && u.Token == "" {
 			return nil, fmt.Errorf("user %q needs password_hash or token", u.Username)
 		}
+		if u.PasswordHash != "" {
+			lowerHash := strings.ToLower(u.PasswordHash)
+			if strings.Contains(lowerHash, "replace_me") || strings.Contains(lowerHash, "replace-me") {
+				return nil, fmt.Errorf("user %q password_hash must not use an example placeholder", u.Username)
+			}
+		}
 		for _, tok := range []struct {
 			kind string
 			val  string
@@ -189,6 +207,9 @@ func Load(path string) (*Config, error) {
 			}
 			if len(tok.val) < 16 {
 				return nil, fmt.Errorf("user %q %s must be at least 16 characters", u.Username, tok.kind)
+			}
+			if tok.kind == "inbox_token" && !validInboxTokenRe.MatchString(tok.val) {
+				return nil, fmt.Errorf("user %q inbox_token must contain only URL-safe characters (A-Z, a-z, 0-9, '.', '_', '~', '-')", u.Username)
 			}
 		}
 	}

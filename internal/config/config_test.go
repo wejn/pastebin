@@ -151,4 +151,62 @@ users:
 			t.Errorf("InboxRateLimit = %d, want 30", cfg.InboxRateLimit())
 		}
 	})
+
+	t.Run("rejects negative max_file_size, excessive session days, placeholder password_hash, and URL-unsafe inbox_token", func(t *testing.T) {
+		pNeg := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+max_file_size: -1
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+`)
+		if _, err := Load(pNeg); err == nil || !strings.Contains(err.Error(), "negative") {
+			t.Fatalf("expected negative max_file_size error, got %v", err)
+		}
+
+		pTTL := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+session_ttl_days: 999999
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+`)
+		if _, err := Load(pTTL); err == nil || !strings.Contains(err.Error(), "session_ttl_days") {
+			t.Fatalf("expected session_ttl_days error, got %v", err)
+		}
+
+		pMaxAge := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+session_max_age_days: 999999
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+`)
+		if _, err := Load(pMaxAge); err == nil || !strings.Contains(err.Error(), "session_max_age_days") {
+			t.Fatalf("expected session_max_age_days error, got %v", err)
+		}
+
+		pHash := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    password_hash: "$2a$10$placeholder_replace_me"
+`)
+		if _, err := Load(pHash); err == nil || !strings.Contains(err.Error(), "password_hash") {
+			t.Fatalf("expected placeholder password_hash error, got %v", err)
+		}
+
+		for _, badTok := range []string{"abcd/efgh/12345678", "abcd?efgh=12345678", "abcd#efgh12345678"} {
+			pInbox := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+    inbox_token: "`+badTok+`"
+`)
+			if _, err := Load(pInbox); err == nil || !strings.Contains(err.Error(), "URL-safe") {
+				t.Fatalf("expected URL-safe inbox_token error for %q, got %v", badTok, err)
+			}
+		}
+	})
 }
