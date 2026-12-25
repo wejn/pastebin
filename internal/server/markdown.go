@@ -22,7 +22,7 @@ import (
 type prefixHeadingIDs struct{}
 
 func mdHeadingID(raw string) string {
-	if raw == "body" {
+	if raw == "body" || raw == "md-body" {
 		return "md-body-heading"
 	}
 	if strings.HasPrefix(raw, "md-") {
