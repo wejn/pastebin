@@ -17,19 +17,38 @@ import (
 )
 
 // prefixHeadingIDs prefixes auto-generated heading IDs with "md-" so rendered
-// Markdown can never clobber page DOM IDs (e.g. #qr-overlay, #edit-panel).
+// Markdown can never clobber page DOM IDs (e.g. #qr-overlay, #edit-panel, #md-body),
+// and rewrites matching internal #fragment links so TOC/anchor navigation keeps working.
 type prefixHeadingIDs struct{}
+
+func mdHeadingID(raw string) string {
+	if raw == "body" {
+		return "md-body-heading"
+	}
+	if strings.HasPrefix(raw, "md-") {
+		return raw
+	}
+	return "md-" + raw
+}
 
 func (prefixHeadingIDs) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		if entering && n.Kind() == ast.KindHeading {
-			if id, ok := n.AttributeString("id"); ok {
-				if b, ok := id.([]byte); ok && !bytes.HasPrefix(b, []byte("md-")) {
-					prefixed := make([]byte, 0, 3+len(b))
-					prefixed = append(prefixed, "md-"...)
-					prefixed = append(prefixed, b...)
-					n.SetAttributeString("id", prefixed)
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch v := n.(type) {
+		case *ast.Heading:
+			if id, ok := v.AttributeString("id"); ok {
+				if b, ok := id.([]byte); ok {
+					mapped := mdHeadingID(string(b))
+					v.SetAttributeString("id", []byte(mapped))
 				}
+			}
+		case *ast.Link:
+			dest := string(v.Destination)
+			if strings.HasPrefix(dest, "#") && len(dest) > 1 {
+				frag := dest[1:]
+				v.Destination = []byte("#" + mdHeadingID(frag))
 			}
 		}
 		return ast.WalkContinue, nil
