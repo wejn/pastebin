@@ -134,6 +134,8 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	unlock := s.lockPaste(id)
+	defer unlock()
 	paste, err := s.store.GetAdmin(id)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
@@ -147,11 +149,16 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusUnprocessableEntity, "paste is not an editable image")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxFileSize+64*1024)
-	if err := r.ParseMultipartForm(s.cfg.MaxFileSize + 1024); err != nil {
+	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
+	if err := r.ParseMultipartForm(min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
 		jsonErr(w, http.StatusRequestEntityTooLarge, "cannot parse request (too large?)")
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			r.MultipartForm.RemoveAll()
+		}
+	}()
 	mf, mh, err := r.FormFile("file")
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, "file required")

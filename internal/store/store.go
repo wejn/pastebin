@@ -294,7 +294,11 @@ func (s *Store) Delete(id, owner string, isAdmin bool) (*Paste, error) {
 		return nil, ErrForbidden
 	}
 	// Grab archived revision files before the cascade drops their rows.
-	p.RevisionFiles, _ = s.RevisionFilePaths(id)
+	revFiles, err := s.RevisionFilePaths(id)
+	if err != nil {
+		return nil, err
+	}
+	p.RevisionFiles = revFiles
 	_, err = s.db.Exec(`DELETE FROM pastes WHERE id=?`, id)
 	return p, err
 }

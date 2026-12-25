@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"hash/fnv"
 	"html/template"
 	"image"
 	"image/color"
@@ -35,6 +37,8 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+const multipartMemLimit = 4 << 20
+
 type Server struct {
 	cfg          *config.Config
 	store        *store.Store
@@ -43,6 +47,7 @@ type Server struct {
 	mux          *http.ServeMux
 	csrf         *http.CrossOriginProtection
 	loginLimiter *loginRateLimiter
+	pasteLocks   [64]sync.Mutex
 	tmpls        *template.Template
 	logger       *log.Logger
 }
@@ -323,6 +328,31 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) lockPaste(id string) func() {
+	h := fnv.New32a()
+	h.Write([]byte(id))
+	mu := &s.pasteLocks[h.Sum32()%uint32(len(s.pasteLocks))]
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (s *Server) limitBody(w http.ResponseWriter, r *http.Request, maxBytes int64) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+}
+
+func isMaxBytesError(err error) bool {
+	var mbe *http.MaxBytesError
+	return errors.As(err, &mbe)
+}
+
+func safeExt(filename string) string {
+	ext := filepath.Ext(filename)
+	if len(ext) > 16 || strings.ContainsAny(ext, `/\`) {
+		return ""
+	}
+	return ext
+}
+
 // inboxCreate handles unauthenticated uploads via a per-user inbox token.
 // POST /inbox/{token}
 // Accepts same fields as /api/paste except public (always private).
@@ -339,14 +369,26 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Reuse apiCreate logic by temporarily setting the bearer user in context.
-	// Simpler: just inline the same logic with the resolved user.
-	if err := r.ParseMultipartForm(s.cfg.MaxFileSize + 1024); err != nil {
+	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
+	if err := r.ParseMultipartForm(min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
+		if isMaxBytesError(err) {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
+			return
+		}
 		if err2 := r.ParseForm(); err2 != nil {
+			if isMaxBytesError(err2) {
+				jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
+				return
+			}
 			jsonErr(w, http.StatusBadRequest, "cannot parse request")
 			return
 		}
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			r.MultipartForm.RemoveAll()
+		}
+	}()
 
 	pasteID := newID()
 	bucket := filepath.Join(s.cfg.UploadsDir, owner, pasteID[:2])
@@ -368,24 +410,43 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
 			return
 		}
-		ext := filepath.Ext(mh.Filename)
+		cleanName := sanitizeFilename(mh.Filename)
+		if cleanName == "" {
+			cleanName = pasteID
+		}
+		ext := safeExt(cleanName)
 		dest := filepath.Join(bucket, pasteID+ext)
 		f, err := os.Create(dest)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
 		}
-		if _, err := io.Copy(f, mf); err != nil {
+		written, err := io.Copy(f, io.LimitReader(mf, s.cfg.MaxFileSize+1))
+		if err != nil {
 			f.Close()
+			os.Remove(dest)
+			if isMaxBytesError(err) {
+				jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
+				return
+			}
+			jsonErr(w, http.StatusInternalServerError, "cannot write file")
+			return
+		}
+		if written > s.cfg.MaxFileSize {
+			f.Close()
+			os.Remove(dest)
+			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
+			return
+		}
+		if err := f.Close(); err != nil {
 			os.Remove(dest)
 			jsonErr(w, http.StatusInternalServerError, "cannot write file")
 			return
 		}
-		f.Close()
 		filePath = dest
-		filename = mh.Filename
-		contentType = resolveContentType(mh.Header.Get("Content-Type"), mh.Filename, dest)
-		fileSize = mh.Size
+		filename = cleanName
+		contentType = resolveContentType(mh.Header.Get("Content-Type"), cleanName, dest)
+		fileSize = written
 
 	case bodyText != "":
 		data := []byte(bodyText)
@@ -399,7 +460,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			ext = ".bin"
 			contentType = "application/octet-stream"
 		} else if customName != "" {
-			if e := filepath.Ext(customName); e != "" {
+			if e := safeExt(customName); e != "" {
 				ext = e
 			}
 			contentType = resolveEditedContentType(customName, "text/plain; charset=utf-8")
@@ -439,6 +500,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		p.ExpiresAt = time.Now().Add(time.Duration(days) * 24 * time.Hour)
 	}
 	if err := s.store.Create(p); err != nil {
+		os.Remove(filePath)
 		jsonErr(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -453,12 +515,26 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	if err := r.ParseMultipartForm(s.cfg.MaxFileSize + 1024); err != nil {
+	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
+	if err := r.ParseMultipartForm(min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
+		if isMaxBytesError(err) {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
+			return
+		}
 		if err2 := r.ParseForm(); err2 != nil {
+			if isMaxBytesError(err2) {
+				jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
+				return
+			}
 			jsonErr(w, http.StatusBadRequest, "cannot parse request")
 			return
 		}
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			r.MultipartForm.RemoveAll()
+		}
+	}()
 
 	pasteID := newID()
 	bucket := filepath.Join(s.cfg.UploadsDir, user.Username, pasteID[:2])
@@ -481,24 +557,43 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
 			return
 		}
-		ext := filepath.Ext(mh.Filename)
+		cleanName := sanitizeFilename(mh.Filename)
+		if cleanName == "" {
+			cleanName = pasteID
+		}
+		ext := safeExt(cleanName)
 		dest := filepath.Join(bucket, pasteID+ext)
 		f, err := os.Create(dest)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
 		}
-		if _, err := io.Copy(f, mf); err != nil {
+		written, err := io.Copy(f, io.LimitReader(mf, s.cfg.MaxFileSize+1))
+		if err != nil {
 			f.Close()
+			os.Remove(dest)
+			if isMaxBytesError(err) {
+				jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
+				return
+			}
+			jsonErr(w, http.StatusInternalServerError, "cannot write file")
+			return
+		}
+		if written > s.cfg.MaxFileSize {
+			f.Close()
+			os.Remove(dest)
+			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
+			return
+		}
+		if err := f.Close(); err != nil {
 			os.Remove(dest)
 			jsonErr(w, http.StatusInternalServerError, "cannot write file")
 			return
 		}
-		f.Close()
 		filePath = dest
-		filename = mh.Filename
-		contentType = resolveContentType(mh.Header.Get("Content-Type"), mh.Filename, dest)
-		fileSize = mh.Size
+		filename = cleanName
+		contentType = resolveContentType(mh.Header.Get("Content-Type"), cleanName, dest)
+		fileSize = written
 
 	case bodyText != "":
 		// Text/body upload — write to disk, detect content type from bytes/filename
@@ -513,7 +608,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			ext = ".bin"
 			contentType = "application/octet-stream"
 		} else if customName != "" {
-			if e := filepath.Ext(customName); e != "" {
+			if e := safeExt(customName); e != "" {
 				ext = e
 			}
 			contentType = resolveEditedContentType(customName, "text/plain; charset=utf-8")
@@ -558,6 +653,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		p.ExpiresAt = time.Now().Add(time.Duration(days) * 24 * time.Hour)
 	}
 	if err := s.store.Create(p); err != nil {
+		os.Remove(filePath)
 		jsonErr(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -571,6 +667,8 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	unlock := s.lockPaste(id)
+	defer unlock()
 	paste, err := s.store.GetAdmin(id)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
@@ -580,12 +678,26 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if err := r.ParseMultipartForm(s.cfg.MaxFileSize + 1024); err != nil {
+	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
+	if err := r.ParseMultipartForm(min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
+		if isMaxBytesError(err) {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
+			return
+		}
 		if err2 := r.ParseForm(); err2 != nil {
+			if isMaxBytesError(err2) {
+				jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
+				return
+			}
 			jsonErr(w, http.StatusBadRequest, "cannot parse request")
 			return
 		}
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			r.MultipartForm.RemoveAll()
+		}
+	}()
 
 	if !isEditableText(paste) {
 		if postFormHas(r, "body") {
@@ -768,6 +880,8 @@ func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	unlock := s.lockPaste(id)
+	defer unlock()
 	paste, err := s.store.Delete(id, user.Username, user.IsAdmin)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
@@ -855,6 +969,8 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	unlock := s.lockPaste(id)
+	defer unlock()
 	paste, err := s.store.GetAdmin(id)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
@@ -1697,7 +1813,14 @@ func (s *Server) adminUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	r.ParseMultipartForm(1024)
+	s.limitBody(w, r, 64*1024)
+	if err := r.ParseMultipartForm(1024); err != nil {
+		if isMaxBytesError(err) {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
+			return
+		}
+		_ = r.ParseForm()
+	}
 	if err := s.store.SetPublic(id, user.Username, truthy(r.FormValue("public")), user.IsAdmin); err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
 		return
@@ -1711,6 +1834,8 @@ func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	unlock := s.lockPaste(id)
+	defer unlock()
 	paste, err := s.store.Delete(id, user.Username, user.IsAdmin)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))

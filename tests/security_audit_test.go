@@ -1,9 +1,11 @@
 package tests
 
 import (
+	"fmt"
 	"image/color"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/yourname/pbin/internal/auth"
@@ -238,6 +240,70 @@ func TestSecurityAudit_UsersAndTokens(t *testing.T) {
 		ic.Body.Close()
 		if ic.StatusCode != http.StatusUnauthorized {
 			t.Errorf("inbox create for disabled user status = %d, want 401", ic.StatusCode)
+		}
+	})
+}
+
+func TestSecurityAudit_UploadsAndConcurrency(t *testing.T) {
+	h := newHarness(t)
+
+	t.Run("oversized upload to /inbox and /api/paste returns 413", func(t *testing.T) {
+		big := make([]byte, 2*1024*1024) // limit in harness is 1 MB
+		ri, _ := h.createPasteInbox(h.inboxToken, pasteOpts{filename: "big.bin", fileContent: big})
+		ri.Body.Close()
+		h.assertStatus(ri, http.StatusRequestEntityTooLarge)
+
+		ra, _ := h.createPasteAPI(h.aliceToken, pasteOpts{filename: "big.bin", fileContent: big})
+		ra.Body.Close()
+		h.assertStatus(ra, http.StatusRequestEntityTooLarge)
+	})
+
+	t.Run("path traversal upload filename is sanitized to basename", func(t *testing.T) {
+		resp, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "../../etc/passwd",
+			fileContent: []byte("safe text"),
+			fileType:    "text/plain",
+		})
+		resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+
+		p, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Filename.String != "passwd" {
+			t.Errorf("expected sanitized filename passwd, got %q", p.Filename.String)
+		}
+	})
+
+	t.Run("concurrent edits to same paste stay consistent", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "initial"})
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func(n int) {
+				defer wg.Done()
+				r, er := h.editPaste(nil, h.aliceToken, pr.ID, map[string]string{
+					"body": fmt.Sprintf("version-%d", n),
+				})
+				if r.StatusCode != http.StatusOK || !er.OK {
+					errs <- fmt.Errorf("edit %d failed: status=%d resp=%+v", n, r.StatusCode, er)
+				}
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Error(err)
+		}
+
+		revs, err := h.st.ListRevisions(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(revs) != 8 {
+			t.Errorf("expected 8 archived revisions from 8 concurrent unique edits, got %d", len(revs))
 		}
 	})
 }
