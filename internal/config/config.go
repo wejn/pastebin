@@ -3,11 +3,21 @@ package config
 import (
 	"fmt"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
 )
+
+var validUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$`)
+
+// ValidUsername reports whether s is a safe username (alphanumeric, '.', '_', '-',
+// 1-32 chars, no path separators or '..').
+func ValidUsername(s string) bool {
+	return validUsernameRe.MatchString(s) && !strings.Contains(s, "..")
+}
 
 type User struct {
 	Username     string `yaml:"username"`
@@ -80,6 +90,9 @@ func Load(path string) (*Config, error) {
 		u := &cfg.Users[i]
 		if u.Username == "" {
 			return nil, fmt.Errorf("user missing username")
+		}
+		if !ValidUsername(u.Username) {
+			return nil, fmt.Errorf("invalid username %q", u.Username)
 		}
 		if u.PasswordHash == "" && u.Token == "" {
 			return nil, fmt.Errorf("user %q needs password_hash or token", u.Username)

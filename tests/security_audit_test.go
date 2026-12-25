@@ -1,11 +1,13 @@
 package tests
 
 import (
+	"image/color"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/yourname/pbin/internal/auth"
+	"github.com/yourname/pbin/internal/store"
 )
 
 func TestSecurityAudit_SessionsCSRFAndLogin(t *testing.T) {
@@ -129,6 +131,113 @@ func TestSecurityAudit_SessionsCSRFAndLogin(t *testing.T) {
 		}
 		if lastStatus != http.StatusTooManyRequests {
 			t.Errorf("21st login attempt status = %d, want 429", lastStatus)
+		}
+	})
+}
+
+func TestSecurityAudit_UsersAndTokens(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	t.Run("invalid usernames rejected in POST /admin/users", func(t *testing.T) {
+		for _, bad := range []string{"../evil", "a/b", "foo bar", "a..b"} {
+			resp := h.postForm(aliceSession, "/admin/users", "username="+bad+"&password=validpassword")
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnprocessableEntity {
+				t.Errorf("username %q: got status %d, want 422", bad, resp.StatusCode)
+			}
+		}
+	})
+
+	t.Run("revoked config-seeded token does not resurrect on Upsert", func(t *testing.T) {
+		const seedTok = "config-seed-api-token-test"
+		if err := h.ts.Upsert("alice", store.TokenKindAPI, "config", seedTok); err != nil {
+			t.Fatal(err)
+		}
+		tok, err := h.ts.Lookup(seedTok)
+		if err != nil {
+			t.Fatalf("expected seeded token active: %v", err)
+		}
+		if err := h.ts.Revoke(tok.ID, "alice", true); err != nil {
+			t.Fatalf("revoke failed: %v", err)
+		}
+		// Simulate server restart re-seeding config token
+		if err := h.ts.Upsert("alice", store.TokenKindAPI, "config", seedTok); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.ts.Lookup(seedTok); err == nil {
+			t.Errorf("revoked config-seeded token resurrected after Upsert")
+		}
+	})
+
+	t.Run("Disable wipes archived image revision files, drops admin, blocks reactivation and inbox", func(t *testing.T) {
+		// Create charlie as admin with an inbox token and an annotated image paste (has archived rev)
+		rc := h.postForm(aliceSession, "/admin/users", "username=charlie&password=charliepw1&admin=true")
+		rc.Body.Close()
+		h.assertRedirect(rc)
+
+		charlieAPI, err := h.ts.Create("charlie", store.TokenKindAPI, "c-api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		charlieInbox, err := h.ts.Create("charlie", store.TokenKindInbox, "c-inbox", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		orig := makePNG(t, 20, 20, color.RGBA{255, 0, 0, 255})
+		edited := makePNG(t, 10, 10, color.RGBA{0, 255, 0, 255})
+		_, pr := h.createPasteAPI(charlieAPI.Value, pasteOpts{
+			filename: "secret.png", fileContent: orig, fileType: "image/png",
+		})
+		ir, _ := h.putImage(nil, charlieAPI.Value, pr.ID, edited)
+		h.assertStatus(ir, http.StatusOK)
+
+		p, _ := h.st.GetAdmin(pr.ID)
+		revPaths, _ := h.st.RevisionFilePaths(pr.ID)
+		if len(revPaths) != 1 {
+			t.Fatalf("expected 1 archived revision file, got %v", revPaths)
+		}
+
+		// Disable + wipe charlie
+		rd := h.postForm(aliceSession, "/admin/users/charlie/disable", "")
+		rd.Body.Close()
+		h.assertRedirect(rd)
+
+		h.assertFileGone(p.FilePath.String)
+		h.assertFileGone(revPaths[0])
+
+		// Admin flag cleared
+		u, err := h.us.Get("charlie")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.IsAdmin || u.PasswordHash != "" {
+			t.Errorf("expected disabled non-admin tombstone, got %+v", u)
+		}
+
+		// Cannot re-enable via SetPassword or toggle admin via SetAdmin
+		rp := h.postForm(aliceSession, "/admin/users/charlie/password", "new_password=reactivated1&confirm_password=reactivated1")
+		rp.Body.Close()
+		if rp.StatusCode != http.StatusNotFound {
+			t.Errorf("SetPassword on disabled user status = %d, want 404", rp.StatusCode)
+		}
+		ra := h.postForm(aliceSession, "/admin/users/charlie/toggle-admin", "admin=true")
+		ra.Body.Close()
+		if ra.StatusCode != http.StatusNotFound {
+			t.Errorf("SetAdmin on disabled user status = %d, want 404", ra.StatusCode)
+		}
+
+		// Even if a token row existed for disabled user, inbox rejects it
+		ip := h.get(nil, "/inbox/"+charlieInbox.Value)
+		ip.Body.Close()
+		if ip.StatusCode != http.StatusNotFound {
+			t.Errorf("inbox page for disabled user status = %d, want 404", ip.StatusCode)
+		}
+		ic, _ := h.createPasteInbox(charlieInbox.Value, pasteOpts{body: "nope"})
+		ic.Body.Close()
+		if ic.StatusCode != http.StatusUnauthorized {
+			t.Errorf("inbox create for disabled user status = %d, want 401", ic.StatusCode)
 		}
 	})
 }

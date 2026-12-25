@@ -44,13 +44,13 @@ func NewTokenStore(db *sql.DB) *TokenStore {
 	return &TokenStore{db: db}
 }
 
-// Lookup finds a valid (non-expired) token. Returns ErrNotFound if missing or expired.
+// Lookup finds a valid (non-revoked, non-expired) token. Returns ErrNotFound if missing, revoked, or expired.
 func (s *TokenStore) Lookup(value string) (*Token, error) {
 	var t Token
 	var kind string
 	err := s.db.QueryRow(`
 		SELECT id, owner, token, kind, label, expires_at, created_at
-		FROM tokens WHERE token=?`, value).
+		FROM tokens WHERE token=? AND revoked_at IS NULL`, value).
 		Scan(&t.ID, &t.Owner, &t.Value, &kind, &t.Label, &t.ExpiresAt, &t.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -68,7 +68,7 @@ func (s *TokenStore) Lookup(value string) (*Token, error) {
 func (s *TokenStore) ListByOwner(owner string) ([]Token, error) {
 	rows, err := s.db.Query(`
 		SELECT id, owner, token, kind, label, expires_at, created_at
-		FROM tokens WHERE owner=? ORDER BY created_at DESC`, owner)
+		FROM tokens WHERE owner=? AND revoked_at IS NULL ORDER BY created_at DESC`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -86,11 +86,11 @@ func (s *TokenStore) ListByOwner(owner string) ([]Token, error) {
 	return out, rows.Err()
 }
 
-// ListAll returns all tokens, admin use only.
+// ListAll returns all non-revoked tokens, admin use only.
 func (s *TokenStore) ListAll() ([]Token, error) {
 	rows, err := s.db.Query(`
 		SELECT id, owner, token, kind, label, expires_at, created_at
-		FROM tokens ORDER BY owner, created_at DESC`)
+		FROM tokens WHERE revoked_at IS NULL ORDER BY owner, created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -136,9 +136,9 @@ func (s *TokenStore) Revoke(id int64, owner string, isAdmin bool) error {
 	var res sql.Result
 	var err error
 	if isAdmin {
-		res, err = s.db.Exec(`DELETE FROM tokens WHERE id=?`, id)
+		res, err = s.db.Exec(`UPDATE tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND revoked_at IS NULL`, id)
 	} else {
-		res, err = s.db.Exec(`DELETE FROM tokens WHERE id=? AND owner=?`, id, owner)
+		res, err = s.db.Exec(`UPDATE tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND owner=? AND revoked_at IS NULL`, id, owner)
 	}
 	if err != nil {
 		return err

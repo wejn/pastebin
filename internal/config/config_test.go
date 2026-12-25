@@ -57,4 +57,26 @@ users:
 			t.Errorf("unexpected SessionTTL: days=%d dur=%v", cfg.SessionTTLDays, cfg.SessionTTL())
 		}
 	})
+
+	t.Run("rejects invalid usernames", func(t *testing.T) {
+		for _, bad := range []string{"../evil", "a/b", "foo bar", "a..b", ".hidden"} {
+			if ValidUsername(bad) {
+				t.Errorf("expected ValidUsername(%q) = false", bad)
+			}
+			p := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: "`+bad+`"
+    password_hash: "$2a$10$hash"
+`)
+			if _, err := Load(p); err == nil {
+				t.Errorf("expected Load to reject username %q", bad)
+			}
+		}
+		for _, good := range []string{"alice", "bob_1", "user.name-2"} {
+			if !ValidUsername(good) {
+				t.Errorf("expected ValidUsername(%q) = true", good)
+			}
+		}
+	})
 }

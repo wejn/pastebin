@@ -93,7 +93,7 @@ func (s *UserStore) List() ([]UserRow, error) {
 }
 
 func (s *UserStore) SetPassword(username, newHash string) error {
-	res, err := s.db.Exec(`UPDATE users SET password_hash=? WHERE username=?`, newHash, username)
+	res, err := s.db.Exec(`UPDATE users SET password_hash=? WHERE username=? AND password_hash IS NOT NULL`, newHash, username)
 	if err != nil {
 		return err
 	}
@@ -109,7 +109,7 @@ func (s *UserStore) SetAdmin(username string, isAdmin bool) error {
 	if isAdmin {
 		admin = 1
 	}
-	res, err := s.db.Exec(`UPDATE users SET admin=? WHERE username=?`, admin, username)
+	res, err := s.db.Exec(`UPDATE users SET admin=? WHERE username=? AND password_hash IS NOT NULL`, admin, username)
 	if err != nil {
 		return err
 	}
@@ -120,12 +120,22 @@ func (s *UserStore) SetAdmin(username string, isAdmin bool) error {
 	return nil
 }
 
-// Disable nulls the password (disables login) and wipes all user data.
-// Paste files are NOT deleted here — caller must handle file cleanup.
+// Disable nulls the password (disables login), clears admin privilege, soft-revokes
+// tokens, and wipes all user data inside a transaction.
+// Paste and archived revision files are NOT deleted here — caller must remove them.
 func (s *UserStore) Disable(username string) ([]string, error) {
-	// Collect file paths before deleting pastes
-	rows, err := s.db.Query(`
-		SELECT file_path FROM pastes WHERE owner=? AND file_path IS NOT NULL`, username)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// Collect current paste files and archived revision files before deleting pastes.
+	rows, err := tx.Query(`
+		SELECT file_path FROM pastes WHERE owner=? AND file_path IS NOT NULL
+		UNION ALL
+		SELECT r.file_path FROM paste_revisions r JOIN pastes p ON p.id = r.paste_id
+		WHERE p.owner=? AND r.file_path IS NOT NULL`, username, username)
 	if err != nil {
 		return nil, err
 	}
@@ -136,20 +146,28 @@ func (s *UserStore) Disable(username string) ([]string, error) {
 			paths = append(paths, p)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	rows.Close()
 
-	// Wipe all user data (paste_shares cascade from pastes)
-	if _, err := s.db.Exec(`DELETE FROM pastes WHERE owner=?`, username); err != nil {
+	// Wipe all user data (paste_shares and paste_revisions cascade from pastes)
+	if _, err := tx.Exec(`DELETE FROM pastes WHERE owner=?`, username); err != nil {
 		return nil, err
 	}
-	if _, err := s.db.Exec(`DELETE FROM paste_shares WHERE username=?`, username); err != nil {
+	if _, err := tx.Exec(`DELETE FROM paste_shares WHERE username=?`, username); err != nil {
 		return nil, err
 	}
-	if _, err := s.db.Exec(`DELETE FROM tokens WHERE owner=?`, username); err != nil {
+	// Soft-revoke tokens so config-seeded tokens do not resurrect on restart.
+	if _, err := tx.Exec(`UPDATE tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE owner=? AND revoked_at IS NULL`, username); err != nil {
 		return nil, err
 	}
-	// Null the password — disables login, row persists as tombstone
-	if _, err := s.db.Exec(`UPDATE users SET password_hash=NULL WHERE username=?`, username); err != nil {
+	// Null the password and drop admin privilege — row persists as tombstone.
+	if _, err := tx.Exec(`UPDATE users SET password_hash=NULL, admin=0 WHERE username=?`, username); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return paths, nil

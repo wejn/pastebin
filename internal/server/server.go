@@ -312,6 +312,10 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid inbox token", http.StatusNotFound)
 		return
 	}
+	if u, err := s.users.Get(tok.Owner); err != nil || u.PasswordHash == "" {
+		http.Error(w, "invalid inbox token", http.StatusNotFound)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "inbox.html", map[string]interface{}{
 		"Token":    raw,
@@ -330,6 +334,10 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := tok.Owner
+	if u, err := s.users.Get(owner); err != nil || u.PasswordHash == "" {
+		jsonErr(w, http.StatusUnauthorized, "invalid inbox token")
+		return
+	}
 
 	// Reuse apiCreate logic by temporarily setting the bearer user in context.
 	// Simpler: just inline the same logic with the resolved user.
@@ -1943,6 +1951,10 @@ func (s *Server) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 		renderErr("username is required")
 		return
 	}
+	if !config.ValidUsername(username) {
+		renderErr("invalid username (use 1-32 letters, digits, '.', '_', or '-')")
+		return
+	}
 	if len(password) < 8 {
 		renderErr("password must be at least 8 characters")
 		return
@@ -2019,7 +2031,7 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.users.SetPassword(target, hash); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
 

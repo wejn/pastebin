@@ -106,7 +106,7 @@ tr:hover td{background:var(--surface)}
       <div class="form-row">
         {{if .User.IsAdmin}}
         <select name="owner">
-          {{range .Users}}<option value="{{.Username}}">{{.Username}}</option>{{end}}
+          {{range .Users}}{{if not .Disabled}}<option value="{{.Username}}">{{.Username}}</option>{{end}}{{end}}
         </select>
         {{end}}
         <select name="kind">

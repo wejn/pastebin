@@ -96,6 +96,8 @@ func migrate(d *sql.DB) error {
 		// Binary (image) revisions archive the previous file on disk instead of in body.
 		`ALTER TABLE paste_revisions ADD COLUMN file_path TEXT`,
 		`ALTER TABLE paste_revisions ADD COLUMN file_size INTEGER`,
+		// Soft-revoke tokens so config-seeded tokens do not resurrect on restart.
+		`ALTER TABLE tokens ADD COLUMN revoked_at TEXT`,
 	} {
 		if _, err := d.Exec(stmt); err != nil {
 			if !isDuplicateColumn(err) {
