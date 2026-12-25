@@ -1047,7 +1047,24 @@ func TestAdminIndex_URLLinks(t *testing.T) {
 		return rest[:j+len(end)]
 	}
 
-	t.Run("URL paste shows direct url link in desktop row and mobile menu", func(t *testing.T) {
+	sliceCard := func(s, id string) string {
+		marker := `id="card-` + id + `"`
+		i := strings.Index(s, marker)
+		if i == -1 {
+			return ""
+		}
+		rest := s[i:]
+		tail := rest[len(marker):]
+		cut := len(rest)
+		for _, end := range []string{`class="card"`, `class="card card-expired"`, `class="pagination"`, `</main>`} {
+			if j := strings.Index(tail, end); j != -1 && len(marker)+j < cut {
+				cut = len(marker) + j
+			}
+		}
+		return rest[:cut]
+	}
+
+	t.Run("URL paste shows direct url link in desktop row and mobile card", func(t *testing.T) {
 		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "https://example.com/path?a=1&b=2\nextra note"})
 		body := adminBody(aliceSession, "/admin")
 
@@ -1063,16 +1080,16 @@ func TestAdminIndex_URLLinks(t *testing.T) {
 			t.Errorf("did not expect /raw link in desktop row for URL paste, got:\n%s", row)
 		}
 
-		menu := sliceBetween(body, `id="dm-`+pr.ID+`"`, `</div>`)
-		if menu == "" {
-			t.Fatalf("missing mobile dot-menu for %s", pr.ID)
+		card := sliceCard(body, pr.ID)
+		if card == "" {
+			t.Fatalf("missing mobile card for %s", pr.ID)
 		}
-		expectedMenu := `<a href="https://example.com/path?a=1&amp;b=2" target="_blank" rel="noopener noreferrer" title="https://example.com/path?a=1&amp;b=2">url</a>`
-		if !strings.Contains(menu, expectedMenu) {
-			t.Errorf("expected direct url link in mobile dot-menu, got:\n%s", menu)
+		expectedCard := `<a class="extend-btn" href="https://example.com/path?a=1&amp;b=2" target="_blank" rel="noopener noreferrer" title="https://example.com/path?a=1&amp;b=2">url</a>`
+		if !strings.Contains(card, expectedCard) {
+			t.Errorf("expected direct url link in mobile card, got:\n%s", card)
 		}
-		if strings.Contains(menu, `/p/`+pr.ID+`/raw`) {
-			t.Errorf("did not expect /raw link in mobile dot-menu for URL paste, got:\n%s", menu)
+		if strings.Contains(card, `/p/`+pr.ID+`/raw`) {
+			t.Errorf("did not expect /raw link in mobile card for URL paste, got:\n%s", card)
 		}
 
 		// /p/{id}/raw itself must remain unchanged plain text with CSP sandbox
@@ -1101,9 +1118,9 @@ func TestAdminIndex_URLLinks(t *testing.T) {
 			if !strings.Contains(row, `<a class="share-link" href="/p/`+id+`/raw">raw</a>`) {
 				t.Errorf("expected raw link for %s in desktop row, got:\n%s", id, row)
 			}
-			menu := sliceBetween(body, `id="dm-`+id+`"`, `</div>`)
-			if !strings.Contains(menu, `<a href="/p/`+id+`/raw">raw</a>`) {
-				t.Errorf("expected raw link for %s in mobile menu, got:\n%s", id, menu)
+			card := sliceCard(body, id)
+			if !strings.Contains(card, `<a class="extend-btn" href="/p/`+id+`/raw">raw</a>`) {
+				t.Errorf("expected raw link for %s in mobile card, got:\n%s", id, card)
 			}
 		}
 	})
@@ -1121,11 +1138,7 @@ func TestAdminIndex_URLLinks(t *testing.T) {
 		h.assertStatus(shareResp, http.StatusOK)
 
 		body := adminBody(bobSession, "/admin")
-		card := sliceBetween(body, `id="card-`+pr.ID+`"`, `</div>`+"\n  </div>")
-		if card == "" {
-			// Fallback: take slice from card start to next card or end of card-list
-			card = sliceBetween(body, `id="card-`+pr.ID+`"`, `</main>`)
-		}
+		card := sliceCard(body, pr.ID)
 		expected := `<a class="share-link" href="http://shared.example.org/item" target="_blank" rel="noopener noreferrer" title="http://shared.example.org/item">url</a>`
 		if !strings.Contains(card, expected) {
 			t.Errorf("expected direct url link in non-manageable mobile card, got:\n%s", truncate(card, 1200))
@@ -1141,6 +1154,81 @@ func TestAdminIndex_URLLinks(t *testing.T) {
 			t.Errorf("expected direct url link in ?all=1 mode, got:\n%s", row)
 		}
 	})
+}
+
+func TestAdminIndex_Layout(t *testing.T) {
+	h := newHarness(t)
+	aliceSession := h.loginAs("alice")
+
+	_, txtPR := h.createPasteAPI(h.aliceToken, pasteOpts{body: "expiring text", ttlDays: 7})
+	_, imgPR := h.createPasteAPI(h.aliceToken, pasteOpts{
+		filename: "photo.png", fileContent: []byte("\x89PNG\r\n\x1a\n"), fileType: "image/png",
+	})
+
+	resp := h.get(aliceSession, "/admin")
+	defer resp.Body.Close()
+	h.assertStatus(resp, http.StatusOK)
+	body := readBody(resp)
+
+	// Desktop table merges visibility and sharing into access and gives width to title/file
+	for _, want := range []string{`<th class="col-title">title/file</th>`, `<th>access</th>`, `class="access-cell"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected admin page to contain %q", want)
+		}
+	}
+	for _, unwanted := range []string{`<th>visibility</th>`, `<th>sharing</th>`, `dot-menu`, `dot-btn`, `toggleDotMenu`} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("did not expect admin page to contain %q", unwanted)
+		}
+	}
+
+	// Mobile card inlines all actions directly
+	sliceCard := func(id string) string {
+		marker := `id="card-` + id + `"`
+		i := strings.Index(body, marker)
+		if i == -1 {
+			return ""
+		}
+		rest := body[i:]
+		tail := rest[len(marker):]
+		cut := len(rest)
+		for _, end := range []string{`class="card"`, `class="card card-expired"`, `class="pagination"`, `</main>`} {
+			if j := strings.Index(tail, end); j != -1 && len(marker)+j < cut {
+				cut = len(marker) + j
+			}
+		}
+		return rest[:cut]
+	}
+
+	txtCard := sliceCard(txtPR.ID)
+	for _, want := range []string{
+		`/p/` + txtPR.ID + `/raw`,
+		`/p/` + txtPR.ID + `?edit=1`,
+		`/admin/paste/` + txtPR.ID + `/share`,
+		`id="cshare-` + txtPR.ID + `"`,
+		`/admin/paste/` + txtPR.ID + `/extend`,
+		`/admin/paste/` + txtPR.ID + `/unexpire`,
+		`/admin/paste/` + txtPR.ID + `/delete`,
+	} {
+		if !strings.Contains(txtCard, want) {
+			t.Errorf("text mobile card missing %q:\n%s", want, txtCard)
+		}
+	}
+
+	imgCard := sliceCard(imgPR.ID)
+	for _, want := range []string{
+		`/p/` + imgPR.ID + `/raw`,
+		`/admin/paste/` + imgPR.ID + `/share`,
+		`/admin/paste/` + imgPR.ID + `/extend`,
+		`/admin/paste/` + imgPR.ID + `/delete`,
+	} {
+		if !strings.Contains(imgCard, want) {
+			t.Errorf("image mobile card missing %q:\n%s", want, imgCard)
+		}
+	}
+	if strings.Contains(imgCard, `/unexpire`) {
+		t.Errorf("non-expiring image card should not contain unexpire form")
+	}
 }
 
 func TestAdminIndex_CheckboxResetOnReload(t *testing.T) {

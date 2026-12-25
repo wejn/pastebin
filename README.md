@@ -262,7 +262,7 @@ The CSP sandbox means even `text/html` and `image/svg+xml` pastes render inertly
 - Shared pastes from other users appear in the list (controls hidden for non-owners)
 - Collapsible upload form with drag & drop and clipboard paste (`^V`)
 - Inbox URLs shown blurred (reveal on hover)
-- Responsive: table layout on desktop, card layout on mobile with three-dot menu for less-common actions
+- Responsive: table layout on desktop, card layout on mobile with inline actions
 
 **Pagination:** The paste list uses paginated navigation: **← prev · Page [N ▼] / total · next →**. The page dropdown allows direct jump to any page. Click **load all** 
 
