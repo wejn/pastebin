@@ -82,6 +82,7 @@ func TestSecurityAudit_SessionsCSRFAndLogin(t *testing.T) {
 			{"cross-site POST", "POST", "/admin/users", "Sec-Fetch-Site", "cross-site"},
 			{"same-site PUT", "PUT", "/admin/paste/" + pr.ID, "Sec-Fetch-Site", "same-site"},
 			{"mismatched Origin DELETE", "DELETE", "/api/paste/" + pr.ID, "Origin", "https://evil.example"},
+			{"null Origin POST", "POST", "/admin/login", "Origin", "null"},
 		}
 		for _, tc := range cases {
 			req, _ := http.NewRequest(tc.method, h.url(tc.path), strings.NewReader("public=true"))
@@ -107,6 +108,22 @@ func TestSecurityAudit_SessionsCSRFAndLogin(t *testing.T) {
 		}
 		resp.Body.Close()
 		h.assertStatus(resp, http.StatusOK)
+
+		// Plain-HTTP LAN login (no Sec-Fetch-Site, matching Origin and Host:port) is allowed
+		cLAN := h.client()
+		lanReq, _ := http.NewRequest("POST", h.url("/admin/login"), strings.NewReader("username=alice&password=alicepw"))
+		lanReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		lanReq.Host = "10.0.0.5:8000"
+		lanReq.Header.Set("Origin", "http://10.0.0.5:8000")
+		lanResp, err := cLAN.Do(lanReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lanResp.Body.Close()
+		h.assertRedirect(lanResp)
+		if ck := findCookie(lanResp, auth.CookieName); ck == nil {
+			t.Errorf("expected session cookie on plain-HTTP LAN login")
+		}
 	})
 
 	t.Run("admin HTML does not embed plaintext API token", func(t *testing.T) {
@@ -322,13 +339,13 @@ func TestSecurityAudit_HeadersLogsMarkdownAndBinary(t *testing.T) {
 		_, priv := h.createPasteAPI(h.aliceToken, pasteOpts{body: "private secret"})
 		_, pub := h.createPasteAPI(h.aliceToken, pasteOpts{body: "public text", public: true})
 
-		for _, path := range []string{"/p/" + priv.ID, "/p/" + priv.ID + "/raw", "/p/" + priv.ID + "/download", "/p/" + priv.ID + "/qr", "/admin"} {
+		for _, path := range []string{"/p/" + priv.ID, "/p/" + priv.ID + "/raw", "/p/" + priv.ID + "/download", "/p/" + priv.ID + "/qr", "/admin", "/admin/login"} {
 			r := h.get(aliceSession, path)
 			r.Body.Close()
 			h.assertStatus(r, http.StatusOK)
 			h.assertHeader(r, "X-Content-Type-Options", "nosniff")
 			h.assertHeader(r, "X-Frame-Options", "DENY")
-			h.assertHeader(r, "Referrer-Policy", "no-referrer")
+			h.assertHeader(r, "Referrer-Policy", "same-origin")
 			h.assertHeader(r, "Cache-Control", "private, no-store")
 		}
 

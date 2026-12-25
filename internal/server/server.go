@@ -202,7 +202,10 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		// same-origin still strips Referer on cross-origin requests while preserving
+		// the Origin header on same-origin form POSTs (no-referrer causes browsers
+		// to send Origin: null, breaking CrossOriginProtection on plain-HTTP hosts).
+		w.Header().Set("Referrer-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
 }
