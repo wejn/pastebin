@@ -227,7 +227,10 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
 
   {{if and .IsOwner (gt .RevisionCount 0)}}
   <div class="history-panel{{if or (gt .ViewingRev 0) (eq .ViewMode "diff")}} open{{end}}" id="history-panel">
-    <div class="history-title">revision history (owner/admin only)</div>
+    <div class="history-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <span>revision history (owner/admin only)</span>
+      <button class="rev-link" style="border-color:#f06060;color:#f06060" onclick="purgeHistory()">purge history</button>
+    </div>
     <ul class="history-list">
       <li class="history-item{{if eq .ViewingRev 0}} current{{end}}">
         <span class="history-meta">
@@ -326,7 +329,9 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
   </table>
   {{end}}
   {{if eq .ViewMode "diff"}}
-    {{if .DiffText}}
+    {{if .DiffTooLarge}}
+    <div class="diff-empty">Diff unavailable: content exceeds inline rendering limit (2 MB). Use view raw or download.</div>
+    {{else if .DiffText}}
     <pre id="hl-pre"><code id="hl-code">{{.DiffText}}</code></pre>
     {{else}}
     <div class="diff-empty">No content differences between {{.DiffFromLabel}} and {{.DiffToLabel}} (metadata only).</div>
@@ -549,7 +554,8 @@ async function saveEdit() {
 
   try {
     const r = await fetch('/api/paste/' + _PASTE_ID, {method: 'PUT', body: fd});
-    const data = await r.json();
+    let data = {};
+    try { data = await r.json(); } catch (_) {}
     if (r.ok) {
       location.href = '/p/' + _PASTE_ID;
     } else {
@@ -606,7 +612,8 @@ async function saveRename() {
 
   try {
     const r = await fetch('/api/paste/' + _PASTE_ID, {method: 'PUT', body: fd});
-    const data = await r.json();
+    let data = {};
+    try { data = await r.json(); } catch (_) {}
     if (r.ok) {
       location.href = '/p/' + _PASTE_ID;
     } else {
@@ -630,6 +637,18 @@ async function restoreRev(rev) {
     let msg = r.status;
     try { const d = await r.json(); if (d.error) msg = d.error; } catch {}
     alert('Restore failed: ' + msg);
+  }
+}
+
+async function purgeHistory() {
+  if (!confirm('Permanently delete all archived revisions for this paste? The current version will be kept.')) return;
+  const r = await fetch('/api/paste/' + _PASTE_ID + '/revisions', {method: 'DELETE'});
+  if (r.ok) {
+    location.href = '/p/' + _PASTE_ID;
+  } else {
+    let msg = r.status;
+    try { const d = await r.json(); if (d.error) msg = d.error; } catch {}
+    alert('Purge failed: ' + msg);
   }
 }
 

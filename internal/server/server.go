@@ -18,13 +18,16 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/skip2/go-qrcode"
 	"github.com/yourname/pbin/internal/auth"
@@ -36,22 +39,34 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-const multipartMemLimit = 4 << 20
+const (
+	multipartMemLimit = 4 << 20
+	maxTTLDays        = 3650
+	newTokenFlashName = "_pbin_newtok"
+)
 
 type Server struct {
-	cfg          *config.Config
-	store        *store.Store
-	tokens       *store.TokenStore
-	users        *store.UserStore
-	mux          *http.ServeMux
-	csrf         *http.CrossOriginProtection
-	loginLimiter *loginRateLimiter
-	pasteLocks   [64]sync.Mutex
-	tmpls        *template.Template
-	logger       *log.Logger
+	cfg               *config.Config
+	store             *store.Store
+	tokens            *store.TokenStore
+	users             *store.UserStore
+	mux               *http.ServeMux
+	csrf              *http.CrossOriginProtection
+	trustedProxies    []netip.Prefix
+	loginLimiter      *rateLimiter
+	loginUserLimiter  *rateLimiter
+	inboxLimiter      *rateLimiter
+	bearerFailLimiter *rateLimiter
+	pasteLocks        [64]sync.Mutex
+	tmpls             *template.Template
+	logger            *log.Logger
 }
 
 func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.UserStore) (*Server, error) {
+	trusted, err := config.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
 	csrf := http.NewCrossOriginProtection()
 	if cfg.BaseURL != "" {
 		if u, err := url.Parse(cfg.BaseURL); err == nil && u.Scheme != "" && u.Host != "" {
@@ -59,14 +74,18 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		}
 	}
 	s := &Server{
-		cfg:          cfg,
-		store:        st,
-		tokens:       ts,
-		users:        us,
-		mux:          http.NewServeMux(),
-		csrf:         csrf,
-		loginLimiter: newLoginRateLimiter(20, time.Minute),
-		logger:       log.Default(),
+		cfg:               cfg,
+		store:             st,
+		tokens:            ts,
+		users:             us,
+		mux:               http.NewServeMux(),
+		csrf:              csrf,
+		trustedProxies:    trusted,
+		loginLimiter:      newRateLimiter(20, time.Minute, 4096),
+		loginUserLimiter:  newRateLimiter(10, time.Minute, 4096),
+		inboxLimiter:      newRateLimiter(cfg.InboxRateLimit(), time.Minute, 4096),
+		bearerFailLimiter: newRateLimiter(30, time.Minute, 4096),
+		logger:            log.Default(),
 	}
 
 	tmpls, err := template.New("").Funcs(template.FuncMap{
@@ -143,6 +162,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	s.mux.HandleFunc("PUT /api/paste/{id}/image", s.apiImageUpdate)
 	s.mux.HandleFunc("DELETE /api/paste/{id}", s.apiDelete)
 	s.mux.HandleFunc("GET /api/paste/{id}/revisions", s.apiRevisionList)
+	s.mux.HandleFunc("DELETE /api/paste/{id}/revisions", s.apiRevisionsPurge)
 	s.mux.HandleFunc("GET /api/paste/{id}/revisions/{rev}", s.apiRevisionGet)
 	s.mux.HandleFunc("POST /api/paste/{id}/restore/{rev}", s.apiRevisionRestore)
 	s.mux.HandleFunc("POST /api/paste/{id}/share", s.apiShareAdd)
@@ -206,12 +226,19 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		// the Origin header on same-origin form POSTs (no-referrer causes browsers
 		// to send Origin: null, breaking CrossOriginProtection on plain-HTTP hosts).
 		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
 
 func redactRequestURI(uri string) string {
-	if strings.HasPrefix(uri, "/inbox/") {
+	rawPath := uri
+	if q := strings.IndexByte(uri, '?'); q >= 0 {
+		rawPath = uri[:q]
+	}
+	cleaned := path.Clean("/" + rawPath)
+	lower := strings.ToLower(cleaned)
+	if strings.HasPrefix(lower, "/inbox/") || strings.Contains(strings.ToLower(uri), "/inbox/") {
 		return "/inbox/[redacted]"
 	}
 	return uri
@@ -316,46 +343,109 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-// isSecureRequest reports whether the request arrived over HTTPS (directly or via proxy/config).
+// isTrustedProxy reports whether remoteAddr is loopback or matches cfg.TrustedProxies.
+func (s *Server) isTrustedProxy(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return true
+	}
+	for _, p := range s.trustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSecureRequest reports whether the request arrived over HTTPS (directly, via config,
+// or via X-Forwarded-Proto from a trusted proxy).
 func (s *Server) isSecureRequest(r *http.Request) bool {
-	return strings.HasPrefix(strings.ToLower(s.cfg.BaseURL), "https://") ||
-		r.TLS != nil ||
-		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	if strings.HasPrefix(strings.ToLower(s.cfg.BaseURL), "https://") || r.TLS != nil {
+		return true
+	}
+	return s.isTrustedProxy(r.RemoteAddr) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 // resolveUser returns the authenticated user from a Bearer token or session cookie.
-// Always reads from DB so password/admin changes take effect immediately.
+// Always reads from DB so password/admin/disable changes take effect immediately.
 // When authenticated via session cookie, refreshes the cookie if due.
 func (s *Server) resolveUser(w http.ResponseWriter, r *http.Request) *config.User {
+	u, _ := s.resolveUserWithStatus(w, r)
+	return u
+}
+
+// resolveUserWithStatus returns (user, bearerThrottled).
+func (s *Server) resolveUserWithStatus(w http.ResponseWriter, r *http.Request) (*config.User, bool) {
 	if raw := auth.ExtractBearer(r); raw != "" {
+		ip := s.clientIP(r)
+		if !s.bearerFailLimiter.check(ip) {
+			return nil, true
+		}
 		if tok, err := s.tokens.Lookup(raw); err == nil && tok.Kind == store.TokenKindAPI {
-			if u, err := s.users.Get(tok.Owner); err == nil && u.PasswordHash != "" {
-				return u
+			if u, err := s.users.Get(tok.Owner); err == nil && !u.Disabled {
+				return u, false
 			}
 		}
+		s.bearerFailLimiter.record(ip)
 	}
 	sess := auth.GetSession(r, s.cfg.SecretKey)
 	if sess == nil {
-		return nil
+		return nil, false
+	}
+	if !auth.IsWithinMaxAge(sess, s.cfg.SessionMaxAge()) {
+		return nil, false
+	}
+	if revoked, err := s.users.IsSessionRevoked(sess.Jti); err != nil || revoked {
+		return nil, false
 	}
 	u, err := s.users.Get(sess.Username)
 	if err != nil || !auth.VerifyUser(sess, u, s.cfg.SecretKey) {
-		return nil
+		return nil, false
 	}
-	auth.RefreshSession(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL(), s.isSecureRequest(r))
-	return u
+	auth.RefreshSessionWithMaxAge(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL(), s.cfg.SessionMaxAge(), s.isSecureRequest(r))
+	return u, false
+}
+
+// getPasteWithUser fetches a paste and returns the resolved user (may be nil).
+func (s *Server) getPasteWithUser(id string, w http.ResponseWriter, r *http.Request) (*store.Paste, *config.User, error) {
+	user := s.resolveUser(w, r)
+	if user != nil {
+		if user.IsAdmin {
+			p, err := s.store.GetAdmin(id)
+			return p, user, err
+		}
+		p, err := s.store.Get(id, user.Username)
+		return p, user, err
+	}
+	p, err := s.store.GetPublic(id)
+	return p, nil, err
 }
 
 // getPaste fetches a paste, respecting the requesting user's access level.
 func (s *Server) getPaste(id string, w http.ResponseWriter, r *http.Request) (*store.Paste, error) {
-	user := s.resolveUser(w, r)
-	if user != nil {
-		if user.IsAdmin {
-			return s.store.GetAdmin(id)
-		}
-		return s.store.Get(id, user.Username)
+	p, _, err := s.getPasteWithUser(id, w, r)
+	return p, err
+}
+
+// getOwnedPaste fetches a paste owned by user (or any paste for admin).
+// For non-admins, expired pastes return store.ErrExpired.
+func (s *Server) getOwnedPaste(id string, user *config.User) (*store.Paste, error) {
+	if user.IsAdmin {
+		return s.store.GetAdmin(id)
 	}
-	return s.store.GetPublic(id)
+	_, err := s.store.GetOwned(id, user.Username)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.Get(id, user.Username)
 }
 
 // inboxPage renders a public upload form for a given inbox token.
@@ -366,7 +456,7 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid inbox token", http.StatusNotFound)
 		return
 	}
-	if u, err := s.users.Get(tok.Owner); err != nil || u.PasswordHash == "" {
+	if u, err := s.users.Get(tok.Owner); err != nil || u.Disabled {
 		http.Error(w, "invalid inbox token", http.StatusNotFound)
 		return
 	}
@@ -396,16 +486,46 @@ func isMaxBytesError(err error) bool {
 
 func safeExt(filename string) string {
 	ext := filepath.Ext(filename)
-	if len(ext) > 16 || strings.ContainsAny(ext, `/\`) {
+	if len(ext) < 2 || len(ext) > 16 || ext[0] != '.' || strings.Contains(ext, "..") {
 		return ""
 	}
+	for i := 1; i < len(ext); i++ {
+		c := ext[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return ""
+		}
+	}
 	return ext
+}
+
+func parseTTLDays(raw string) (int, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, true
+	}
+	days, err := strconv.Atoi(s)
+	if err != nil || days < 0 || days > maxTTLDays {
+		return 0, false
+	}
+	return days, true
 }
 
 // inboxCreate handles unauthenticated uploads via a per-user inbox token.
 // POST /inbox/{token}
 // Accepts same fields as /api/paste except public (always private).
+func parseFormOrMultipart(r *http.Request, maxMem int64) error {
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/") {
+		return r.ParseMultipartForm(maxMem)
+	}
+	return r.ParseForm()
+}
+
 func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.inboxLimiter.allow(s.clientIP(r)) {
+		jsonErr(w, http.StatusTooManyRequests, "too many inbox uploads, try again later")
+		return
+	}
 	raw := r.PathValue("token")
 	tok, err := s.tokens.Lookup(raw)
 	if err != nil || tok.Kind != store.TokenKindInbox {
@@ -413,25 +533,19 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := tok.Owner
-	if u, err := s.users.Get(owner); err != nil || u.PasswordHash == "" {
+	if u, err := s.users.Get(owner); err != nil || u.Disabled {
 		jsonErr(w, http.StatusUnauthorized, "invalid inbox token")
 		return
 	}
 
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
-	if err := r.ParseMultipartForm(min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
+	if err := parseFormOrMultipart(r, min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
 		if isMaxBytesError(err) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
 			return
 		}
-		if err2 := r.ParseForm(); err2 != nil {
-			if isMaxBytesError(err2) {
-				jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
-				return
-			}
-			jsonErr(w, http.StatusBadRequest, "cannot parse request")
-			return
-		}
+		jsonErr(w, http.StatusBadRequest, "cannot parse request")
+		return
 	}
 	defer func() {
 		if r.MultipartForm != nil {
@@ -439,9 +553,15 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	ttlDays, ok := parseTTLDays(r.FormValue("ttl_days"))
+	if !ok {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("ttl_days must be between 0 and %d", maxTTLDays))
+		return
+	}
+
 	pasteID := newID()
 	bucket := filepath.Join(s.cfg.UploadsDir, owner, pasteID[:2])
-	if err := os.MkdirAll(bucket, 0755); err != nil {
+	if err := os.MkdirAll(bucket, 0700); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "cannot create upload dir")
 		return
 	}
@@ -465,7 +585,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		ext := safeExt(cleanName)
 		dest := filepath.Join(bucket, pasteID+ext)
-		f, err := os.Create(dest)
+		f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
@@ -517,7 +637,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			contentType = "text/plain; charset=utf-8"
 		}
 		dest := filepath.Join(bucket, pasteID+ext)
-		if err := os.WriteFile(dest, data, 0644); err != nil {
+		if err := os.WriteFile(dest, data, 0600); err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
 		}
@@ -545,12 +665,12 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		Public:        false, // inbox pastes are always private
 		SourceTokenID: &tok.ID,
 	}
-	if days, _ := strconv.Atoi(r.FormValue("ttl_days")); days > 0 {
-		p.ExpiresAt = time.Now().Add(time.Duration(days) * 24 * time.Hour)
+	if ttlDays > 0 {
+		p.ExpiresAt = time.Now().Add(time.Duration(ttlDays) * 24 * time.Hour)
 	}
 	if err := s.store.Create(p); err != nil {
 		os.Remove(filePath)
-		jsonErr(w, http.StatusInternalServerError, "db error")
+		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
 	base := s.baseURL(r)
@@ -565,19 +685,13 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
-	if err := r.ParseMultipartForm(min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
+	if err := parseFormOrMultipart(r, min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
 		if isMaxBytesError(err) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
 			return
 		}
-		if err2 := r.ParseForm(); err2 != nil {
-			if isMaxBytesError(err2) {
-				jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
-				return
-			}
-			jsonErr(w, http.StatusBadRequest, "cannot parse request")
-			return
-		}
+		jsonErr(w, http.StatusBadRequest, "cannot parse request")
+		return
 	}
 	defer func() {
 		if r.MultipartForm != nil {
@@ -585,9 +699,15 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	ttlDays, ok := parseTTLDays(r.FormValue("ttl_days"))
+	if !ok {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("ttl_days must be between 0 and %d", maxTTLDays))
+		return
+	}
+
 	pasteID := newID()
 	bucket := filepath.Join(s.cfg.UploadsDir, user.Username, pasteID[:2])
-	if err := os.MkdirAll(bucket, 0755); err != nil {
+	if err := os.MkdirAll(bucket, 0700); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "cannot create upload dir")
 		return
 	}
@@ -612,7 +732,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		ext := safeExt(cleanName)
 		dest := filepath.Join(bucket, pasteID+ext)
-		f, err := os.Create(dest)
+		f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
@@ -665,7 +785,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			contentType = "text/plain; charset=utf-8"
 		}
 		dest := filepath.Join(bucket, pasteID+ext)
-		if err := os.WriteFile(dest, data, 0644); err != nil {
+		if err := os.WriteFile(dest, data, 0600); err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
 		}
@@ -698,12 +818,12 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			p.SourceTokenID = &tok.ID
 		}
 	}
-	if days, _ := strconv.Atoi(r.FormValue("ttl_days")); days > 0 {
-		p.ExpiresAt = time.Now().Add(time.Duration(days) * 24 * time.Hour)
+	if ttlDays > 0 {
+		p.ExpiresAt = time.Now().Add(time.Duration(ttlDays) * 24 * time.Hour)
 	}
 	if err := s.store.Create(p); err != nil {
 		os.Remove(filePath)
-		jsonErr(w, http.StatusInternalServerError, "db error")
+		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
 	base := s.baseURL(r)
@@ -718,29 +838,19 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	unlock := s.lockPaste(id)
 	defer unlock()
-	paste, err := s.store.GetAdmin(id)
+	paste, err := s.getOwnedPaste(id, user)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
-	if !user.IsAdmin && paste.Owner != user.Username {
-		jsonErr(w, http.StatusForbidden, "forbidden")
-		return
-	}
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
-	if err := r.ParseMultipartForm(min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
+	if err := parseFormOrMultipart(r, min(s.cfg.MaxFileSize+1024, multipartMemLimit)); err != nil {
 		if isMaxBytesError(err) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
 			return
 		}
-		if err2 := r.ParseForm(); err2 != nil {
-			if isMaxBytesError(err2) {
-				jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
-				return
-			}
-			jsonErr(w, http.StatusBadRequest, "cannot parse request")
-			return
-		}
+		jsonErr(w, http.StatusBadRequest, "cannot parse request")
+		return
 	}
 	defer func() {
 		if r.MultipartForm != nil {
@@ -896,6 +1006,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		legacyBody = &b
 	}
 
+	var pruned []string
 	newRev, err := s.store.Update(id, user.Username, user.IsAdmin, store.UpdateParams{
 		Title:        newTitle,
 		Filename:     newFilename,
@@ -905,6 +1016,8 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		PrevBody:     curBody,
 		EditedBy:     user.Username,
 		SaveRevision: true,
+		MaxRevisions: s.cfg.MaxRevisionsLimit(),
+		PrunedFiles:  &pruned,
 	})
 	if err != nil {
 		if paste.FilePath.Valid && newBody != curBody {
@@ -912,6 +1025,9 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonErr(w, storeStatus(err), err.Error())
 		return
+	}
+	for _, rf := range pruned {
+		os.Remove(rf)
 	}
 
 	jsonOK(w, map[string]interface{}{
@@ -951,13 +1067,8 @@ func (s *Server) apiRevisionList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	paste, err := s.store.GetAdmin(id)
-	if err != nil {
+	if _, err := s.getOwnedPaste(id, user); err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
-		return
-	}
-	if !user.IsAdmin && paste.Owner != user.Username {
-		jsonErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	revs, err := s.store.ListRevisions(id)
@@ -968,11 +1079,38 @@ func (s *Server) apiRevisionList(w http.ResponseWriter, r *http.Request) {
 	if revs == nil {
 		revs = []store.RevisionMeta{}
 	}
+	currentRev := 1
+	if len(revs) > 0 {
+		currentRev = revs[0].Rev + 1
+	}
 	jsonOK(w, map[string]interface{}{
 		"paste_id":    id,
-		"current_rev": len(revs) + 1,
+		"current_rev": currentRev,
 		"revisions":   revs,
 	})
+}
+
+func (s *Server) apiRevisionsPurge(w http.ResponseWriter, r *http.Request) {
+	user := s.requireBearer(w, r)
+	if user == nil {
+		return
+	}
+	id := r.PathValue("id")
+	unlock := s.lockPaste(id)
+	defer unlock()
+	if _, err := s.getOwnedPaste(id, user); err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	files, err := s.store.DeleteRevisions(id, user.Username, user.IsAdmin)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	for _, f := range files {
+		os.Remove(f)
+	}
+	jsonOK(w, map[string]interface{}{"ok": true, "purged_files": len(files)})
 }
 
 func (s *Server) apiRevisionGet(w http.ResponseWriter, r *http.Request) {
@@ -981,13 +1119,8 @@ func (s *Server) apiRevisionGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	paste, err := s.store.GetAdmin(id)
-	if err != nil {
+	if _, err := s.getOwnedPaste(id, user); err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
-		return
-	}
-	if !user.IsAdmin && paste.Owner != user.Username {
-		jsonErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	revNum, err := strconv.Atoi(r.PathValue("rev"))
@@ -1020,13 +1153,9 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	unlock := s.lockPaste(id)
 	defer unlock()
-	paste, err := s.store.GetAdmin(id)
+	paste, err := s.getOwnedPaste(id, user)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
-		return
-	}
-	if !user.IsAdmin && paste.Owner != user.Username {
-		jsonErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	revNum, err := strconv.Atoi(r.PathValue("rev"))
@@ -1070,6 +1199,7 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		legacyBody = &b
 	}
 
+	var pruned []string
 	newRev, err := s.store.Update(id, user.Username, user.IsAdmin, store.UpdateParams{
 		Title:        rev.Title.String,
 		Filename:     rev.Filename.String,
@@ -1079,6 +1209,8 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		PrevBody:     curBody,
 		EditedBy:     user.Username,
 		SaveRevision: true,
+		MaxRevisions: s.cfg.MaxRevisionsLimit(),
+		PrunedFiles:  &pruned,
 	})
 	if err != nil {
 		if paste.FilePath.Valid && rev.Body != curBody {
@@ -1086,6 +1218,9 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonErr(w, storeStatus(err), err.Error())
 		return
+	}
+	for _, rf := range pruned {
+		os.Remove(rf)
 	}
 
 	jsonOK(w, map[string]interface{}{
@@ -1104,13 +1239,17 @@ func (s *Server) apiShareAdd(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	r.ParseForm()
+	s.limitBody(w, r, 64*1024)
+	if err := r.ParseForm(); err != nil {
+		jsonErr(w, http.StatusBadRequest, "cannot parse form")
+		return
+	}
 	grantee := strings.TrimSpace(r.FormValue("username"))
 	if grantee == "" {
 		jsonErr(w, http.StatusBadRequest, "username required")
 		return
 	}
-	if u, err := s.users.Get(grantee); err != nil || u.PasswordHash == "" {
+	if u, err := s.users.Get(grantee); err != nil || u.Disabled {
 		jsonErr(w, http.StatusBadRequest, "unknown user")
 		return
 	}
@@ -1139,13 +1278,8 @@ func (s *Server) apiShareList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	p, err := s.store.GetAdmin(id)
-	if err != nil {
+	if _, err := s.getOwnedPaste(id, user); err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
-		return
-	}
-	if p.Owner != user.Username && !user.IsAdmin {
-		jsonErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	users, err := s.store.ListShares(id)
@@ -1163,7 +1297,7 @@ func (s *Server) apiShareList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	paste, err := s.getPaste(id, w, r)
+	paste, user, err := s.getPasteWithUser(id, w, r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
@@ -1192,6 +1326,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		DiffText       string
 		DiffFromLabel  string
 		DiffToLabel    string
+		DiffTooLarge   bool
 		// Image preview / annotation
 		IsImage         bool   // raster image paste: no text diffs, show preview
 		IsEditableImage bool   // annotator can open it (owner/admin, latest only)
@@ -1199,12 +1334,16 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	}
 	view := pasteView{Paste: paste}
 
-	if user := s.resolveUser(w, r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {
+	if user != nil && (user.Username == paste.Owner || user.IsAdmin) {
 		view.IsOwner = true
 		view.SharedWith, _ = s.store.ListShares(id)
 		view.Revisions, _ = s.store.ListRevisions(id)
 		view.RevisionCount = len(view.Revisions)
-		view.CurrentRev = view.RevisionCount + 1
+		if view.RevisionCount > 0 {
+			view.CurrentRev = view.Revisions[0].Rev + 1
+		} else {
+			view.CurrentRev = 1
+		}
 	}
 
 	q := r.URL.Query()
@@ -1222,6 +1361,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 
 	const maxInlineRenderBytes = 2 * 1024 * 1024
 	inlineTooLarge := false
+	latestTooLarge := false
 
 	if paste.FilePath.Valid {
 		ct := ""
@@ -1252,6 +1392,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			if looksLikeText {
 				if paste.FileSize.Valid && paste.FileSize.Int64 > maxInlineRenderBytes {
 					inlineTooLarge = true
+					latestTooLarge = true
 					paste.FileContent = sql.NullString{
 						String: fmt.Sprintf("(file is %s — too large for inline rendering; use view raw or download)", paste.FormattedSize()),
 						Valid:  true,
@@ -1272,8 +1413,17 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	} else if paste.Body.Valid && paste.Body.String != "" {
 		// Legacy: old paste stored in body column rather than on disk.
 		if isPrintableText(paste.Body.String) {
-			paste.FileContent = sql.NullString{String: paste.Body.String, Valid: true}
-			view.HlLang = detectHlLang(paste.Filename.String, paste.ContentType.String)
+			if len(paste.Body.String) > maxInlineRenderBytes {
+				inlineTooLarge = true
+				latestTooLarge = true
+				paste.FileContent = sql.NullString{
+					String: fmt.Sprintf("(paste is %d bytes — too large for inline rendering; use view raw or download)", len(paste.Body.String)),
+					Valid:  true,
+				}
+			} else {
+				paste.FileContent = sql.NullString{String: paste.Body.String, Valid: true}
+				view.HlLang = detectHlLang(paste.Filename.String, paste.ContentType.String)
+			}
 		} else {
 			paste.FileContent = sql.NullString{String: hexDumpBytes([]byte(paste.Body.String)), Valid: true}
 			paste.IsHexDump = true
@@ -1283,7 +1433,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 
 	view.IsEditable = isEditableText(paste) && !inlineTooLarge
 	latestBody := ""
-	if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing {
+	if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing && !latestTooLarge {
 		latestBody = paste.FileContent.String
 		if view.IsOwner && view.IsEditable {
 			view.RawEditText = latestBody
@@ -1291,6 +1441,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Historical revision view (?rev=N)
+	revTooLarge := false
 	if revStr := q.Get("rev"); revStr != "" {
 		revNum, err := strconv.Atoi(revStr)
 		if err != nil || revNum <= 0 {
@@ -1325,8 +1476,17 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 				view.ImageSrc = fmt.Sprintf("/p/%s/raw?rev=%d", paste.ID, revNum)
 			} else {
 				paste.FileSize = sql.NullInt64{Int64: int64(len(rev.Body)), Valid: true}
-				paste.FileContent = sql.NullString{String: rev.Body, Valid: true}
-				view.HlLang = detectHlLang(rev.Filename.String, rev.ContentType.String)
+				if len(rev.Body) > maxInlineRenderBytes {
+					revTooLarge = true
+					paste.FileContent = sql.NullString{
+						String: fmt.Sprintf("(revision is %d bytes — too large for inline rendering; use view raw)", len(rev.Body)),
+						Valid:  true,
+					}
+					view.HlLang = ""
+				} else {
+					paste.FileContent = sql.NullString{String: rev.Body, Valid: true}
+					view.HlLang = detectHlLang(rev.Filename.String, rev.ContentType.String)
+				}
 			}
 		}
 	}
@@ -1334,12 +1494,14 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	// Unified diff view (?diff=1|prev|latest)
 	if diffMode := q.Get("diff"); diffMode != "" && view.RevisionCount > 0 && !view.IsImage {
 		var fromLabel, toLabel, fromText, toText string
+		tooLarge := false
 		if view.ViewingRev > 0 {
 			if diffMode == "latest" || view.ViewingRev == 1 {
 				fromLabel = fmt.Sprintf("rev %d", view.ViewingRev)
 				toLabel = fmt.Sprintf("rev %d (latest)", view.CurrentRev)
 				fromText = view.ViewingRevMeta.Body
 				toText = latestBody
+				tooLarge = revTooLarge || latestTooLarge
 			} else {
 				prevRev, err := s.store.GetRevision(id, view.ViewingRev-1)
 				if err != nil {
@@ -1350,9 +1512,10 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 				toLabel = fmt.Sprintf("rev %d", view.ViewingRev)
 				fromText = prevRev.Body
 				toText = view.ViewingRevMeta.Body
+				tooLarge = revTooLarge || len(prevRev.Body) > maxInlineRenderBytes
 			}
 		} else {
-			prevRev, err := s.store.GetRevision(id, view.RevisionCount)
+			prevRev, err := s.store.GetRevision(id, view.Revisions[0].Rev)
 			if err != nil {
 				http.Error(w, err.Error(), storeStatus(err))
 				return
@@ -1361,13 +1524,18 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			toLabel = fmt.Sprintf("rev %d (latest)", view.CurrentRev)
 			fromText = prevRev.Body
 			toText = latestBody
+			tooLarge = latestTooLarge || len(prevRev.Body) > maxInlineRenderBytes
 		}
 		view.ViewMode = "diff"
 		view.DiffFromLabel = fromLabel
 		view.DiffToLabel = toLabel
-		view.DiffText = unifiedDiff(fromLabel, toLabel, fromText, toText)
-		view.HlLang = "diff"
-	} else if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing && (!inlineTooLarge || view.ViewingRev > 0) {
+		if tooLarge {
+			view.DiffTooLarge = true
+		} else {
+			view.DiffText = unifiedDiff(fromLabel, toLabel, fromText, toText)
+			view.HlLang = "diff"
+		}
+	} else if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing && ((view.ViewingRev == 0 && !inlineTooLarge) || (view.ViewingRev > 0 && !revTooLarge)) {
 		fn := paste.Filename.String
 		ct := paste.ContentType.String
 		if isMarkdownPaste(fn, ct) {
@@ -1379,7 +1547,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 				view.ViewMode = "rendered"
 				view.MarkdownHTML = renderMarkdown(paste.FileContent.String)
 				// Defense-in-depth alongside bluemonday stripping: block any remote image loads.
-				w.Header().Set("Content-Security-Policy", "img-src 'self' data:")
+				w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 			}
 		} else if u, suffix, ok := extractLeadingURL(paste.FileContent.String); ok {
 			view.IsURL = true
@@ -1398,13 +1566,13 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 // pasteRaw serves the text body as text/plain, or for file-only pastes
 // streams the file inline (browser decides whether to display or download).
 func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
-	paste, err := s.getPaste(r.PathValue("id"), w, r)
+	paste, user, err := s.getPasteWithUser(r.PathValue("id"), w, r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
 	if r.URL.Query().Has("rev") {
-		s.serveRevisionRaw(w, r, paste)
+		s.serveRevisionRaw(w, r, user, paste)
 		return
 	}
 	if !paste.Public {
@@ -1497,6 +1665,7 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if !paste.Public {
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -1581,10 +1750,14 @@ func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="qr-%s-%s.png"`, paste.ID, target))
-	if paste.Public {
+	if !paste.Public {
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else if s.cfg.BaseURL != "" {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 	} else {
-		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		w.Header().Add("Vary", "Host")
+		w.Header().Add("Vary", "X-Forwarded-Proto")
 	}
 	w.Write(png)
 }
@@ -1609,42 +1782,103 @@ func getDummyPasswordHash() []byte {
 	return dummyHash
 }
 
-type loginRateLimiter struct {
-	mu       sync.Mutex
-	attempts map[string][]time.Time
-	limit    int
-	window   time.Duration
+type rateLimiter struct {
+	mu        sync.Mutex
+	attempts  map[string][]time.Time
+	limit     int
+	window    time.Duration
+	maxKeys   int
+	lastSweep time.Time
 }
 
-func newLoginRateLimiter(limit int, window time.Duration) *loginRateLimiter {
-	return &loginRateLimiter{
-		attempts: make(map[string][]time.Time),
-		limit:    limit,
-		window:   window,
+func newRateLimiter(limit int, window time.Duration, maxKeys int) *rateLimiter {
+	if maxKeys <= 0 {
+		maxKeys = 4096
+	}
+	return &rateLimiter{
+		attempts:  make(map[string][]time.Time),
+		limit:     limit,
+		window:    window,
+		maxKeys:   maxKeys,
+		lastSweep: time.Now(),
 	}
 }
 
-func (l *loginRateLimiter) allow(ip string) bool {
+func (l *rateLimiter) pruneLocked(now, cutoff time.Time) {
+	if now.Sub(l.lastSweep) < l.window && len(l.attempts) < l.maxKeys {
+		return
+	}
+	l.lastSweep = now
+	var oldestKey string
+	var oldestTime time.Time
+	for k, ts := range l.attempts {
+		kept := ts[:0]
+		for _, t := range ts {
+			if t.After(cutoff) {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == 0 {
+			delete(l.attempts, k)
+		} else {
+			l.attempts[k] = kept
+			if oldestKey == "" || kept[len(kept)-1].Before(oldestTime) {
+				oldestKey = k
+				oldestTime = kept[len(kept)-1]
+			}
+		}
+	}
+	if len(l.attempts) >= l.maxKeys && oldestKey != "" {
+		delete(l.attempts, oldestKey)
+	}
+}
+
+func (l *rateLimiter) check(key string) bool {
 	now := time.Now()
 	cutoff := now.Add(-l.window)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.attempts) > 1000 {
-		for k, ts := range l.attempts {
-			kept := ts[:0]
-			for _, t := range ts {
-				if t.After(cutoff) {
-					kept = append(kept, t)
-				}
-			}
-			if len(kept) == 0 {
-				delete(l.attempts, k)
-			} else {
-				l.attempts[k] = kept
-			}
+	ts := l.attempts[key]
+	if len(ts) == 0 {
+		return true
+	}
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
 		}
 	}
-	ts := l.attempts[ip]
+	if len(kept) == 0 {
+		delete(l.attempts, key)
+		return true
+	}
+	l.attempts[key] = kept
+	return len(kept) < l.limit
+}
+
+func (l *rateLimiter) record(key string) {
+	now := time.Now()
+	cutoff := now.Add(-l.window)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pruneLocked(now, cutoff)
+	ts := l.attempts[key]
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	l.attempts[key] = append(kept, now)
+}
+
+func (l *rateLimiter) allow(key string) bool {
+	now := time.Now()
+	cutoff := now.Add(-l.window)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pruneLocked(now, cutoff)
+	ts := l.attempts[key]
 	kept := ts[:0]
 	for _, t := range ts {
 		if t.After(cutoff) {
@@ -1652,22 +1886,33 @@ func (l *loginRateLimiter) allow(ip string) bool {
 		}
 	}
 	if len(kept) >= l.limit {
-		l.attempts[ip] = kept
+		l.attempts[key] = kept
 		return false
 	}
-	l.attempts[ip] = append(kept, now)
+	l.attempts[key] = append(kept, now)
 	return true
 }
 
-func clientIP(r *http.Request) string {
+func (s *Server) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	if s.isTrustedProxy(r.RemoteAddr) {
 		if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); xr != "" {
-			if net.ParseIP(xr) != nil {
+			if _, err := netip.ParseAddr(xr); err == nil {
 				return xr
+			}
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if addr, err := netip.ParseAddr(cand); err == nil {
+					if !s.isTrustedProxy(addr.String()) {
+						return cand
+					}
+				}
 			}
 		}
 	}
@@ -1676,18 +1921,35 @@ func clientIP(r *http.Request) string {
 
 func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	if !s.loginLimiter.allow(clientIP(r)) {
+	if !s.loginLimiter.allow(s.clientIP(r)) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusTooManyRequests)
 		s.render(w, "login.html", map[string]string{"Error": "too many login attempts, try again later"})
 		return
 	}
-	r.ParseForm()
+	s.limitBody(w, r, 64*1024)
+	if err := r.ParseForm(); err != nil {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+		s.render(w, "login.html", map[string]string{"Error": "invalid request"})
+		return
+	}
 	username := r.FormValue("username")
 	password := r.FormValue("password")
 
+	lowerUser := strings.ToLower(username)
+	if username != "" && !s.loginUserLimiter.check(lowerUser) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusTooManyRequests)
+		s.render(w, "login.html", map[string]string{"Error": "too many login attempts, try again later"})
+		return
+	}
+
 	u, err := s.users.Get(username)
-	if err != nil || u.PasswordHash == "" {
+	if err != nil || u.Disabled || u.PasswordHash == "" {
+		if username != "" {
+			s.loginUserLimiter.record(lowerUser)
+		}
 		_ = bcrypt.CompareHashAndPassword(getDummyPasswordHash(), []byte(password))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1695,6 +1957,7 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !u.CheckPassword(password) {
+		s.loginUserLimiter.record(lowerUser)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		s.render(w, "login.html", map[string]string{"Error": "invalid credentials"})
@@ -1705,6 +1968,9 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
+	if sess := auth.GetSession(r, s.cfg.SecretKey); sess != nil && sess.Jti != "" {
+		_ = s.users.RevokeSession(sess.Jti, sess.Exp)
+	}
 	auth.ClearSession(w, s.isSecureRequest(r))
 	http.Redirect(w, r, "/admin/login", http.StatusFound)
 }
@@ -1735,11 +2001,22 @@ type adminPasteRow struct {
 }
 
 func enrichAdminRows(pastes []store.PasteRow) []adminPasteRow {
+	now := time.Now()
 	rows := make([]adminPasteRow, len(pastes))
 	for i, p := range pastes {
+		detected := ""
+		expired := false
+		if p.ExpiresAt.Valid && p.ExpiresAt.String != "" {
+			if exp, err := time.Parse(time.RFC3339, p.ExpiresAt.String); err != nil || now.After(exp) {
+				expired = true
+			}
+		}
+		if !expired {
+			detected = detectPasteRowURL(p)
+		}
 		rows[i] = adminPasteRow{
 			PasteRow:    p,
-			DetectedURL: detectPasteRowURL(p),
+			DetectedURL: detected,
 			IsEditable:  isPasteRowEditable(p),
 		}
 	}
@@ -1851,6 +2128,14 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 	limit := 50
+	total, _ := s.store.Count(owner, sharedWith)
+	totalPages := (total + limit - 1) / limit
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
 	offset := (page - 1) * limit
 	pastes, err := s.store.List(store.ListParams{Owner: owner, SharedWith: sharedWith, Limit: limit + 1, Offset: offset})
 	if err != nil {
@@ -1861,11 +2146,6 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	hasMore := len(pastes) > limit
 	if hasMore {
 		pastes = pastes[:limit]
-	}
-	total, _ := s.store.Count(owner, sharedWith)
-	totalPages := (total + limit - 1) / limit
-	if totalPages < 1 {
-		totalPages = 1
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "admin.html", map[string]interface{}{
@@ -1889,14 +2169,25 @@ func (s *Server) adminUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	s.limitBody(w, r, 64*1024)
-	if err := r.ParseMultipartForm(1024); err != nil {
+	if err := parseFormOrMultipart(r, 1024); err != nil {
 		if isMaxBytesError(err) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
 			return
 		}
-		_ = r.ParseForm()
+		jsonErr(w, http.StatusBadRequest, "cannot parse request")
+		return
 	}
-	if err := s.store.SetPublic(id, user.Username, truthy(r.FormValue("public")), user.IsAdmin); err != nil {
+	defer func() {
+		if r.MultipartForm != nil {
+			r.MultipartForm.RemoveAll()
+		}
+	}()
+	pubVal, ok := postFormField(r, "public")
+	if !ok {
+		jsonErr(w, http.StatusBadRequest, "public field required")
+		return
+	}
+	if err := s.store.SetPublic(id, user.Username, truthy(pubVal), user.IsAdmin); err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
@@ -1930,9 +2221,13 @@ func (s *Server) adminExtend(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	r.ParseForm()
+	s.limitBody(w, r, 64*1024)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	days, err := strconv.Atoi(r.FormValue("days"))
-	if err != nil || days <= 0 {
+	if err != nil || days <= 0 || days > maxTTLDays {
 		http.Error(w, "invalid days", http.StatusBadRequest)
 		return
 	}
@@ -2001,13 +2296,17 @@ func (s *Server) adminShareAdd(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	r.ParseForm()
+	s.limitBody(w, r, 64*1024)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	grantee := strings.TrimSpace(r.FormValue("username"))
 	if grantee == "" {
 		http.Error(w, "username required", http.StatusBadRequest)
 		return
 	}
-	if u, err := s.users.Get(grantee); err != nil || u.PasswordHash == "" {
+	if u, err := s.users.Get(grantee); err != nil || u.Disabled {
 		http.Error(w, "unknown user", http.StatusBadRequest)
 		return
 	}
@@ -2051,13 +2350,15 @@ func (s *Server) adminTokensPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
+	newToken := auth.PopFlashCookie(w, r, newTokenFlashName, "/admin/tokens", s.cfg.SecretKey, s.isSecureRequest(r))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	dbUsers, _ := s.users.List()
 	s.render(w, "tokens.html", map[string]interface{}{
-		"User":    user,
-		"Tokens":  tokens,
-		"Users":   dbUsers,
-		"BaseURL": s.baseURL(r),
+		"User":     user,
+		"Tokens":   tokens,
+		"Users":    dbUsers,
+		"NewToken": newToken,
+		"BaseURL":  s.baseURL(r),
 	})
 }
 
@@ -2066,7 +2367,11 @@ func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	r.ParseForm()
+	s.limitBody(w, r, 64*1024)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	owner := r.FormValue("owner")
 	if owner == "" {
 		owner = user.Username
@@ -2076,7 +2381,7 @@ func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if u, err := s.users.Get(owner); err != nil || u.PasswordHash == "" {
+	if u, err := s.users.Get(owner); err != nil || u.Disabled {
 		http.Error(w, "unknown user", http.StatusBadRequest)
 		return
 	}
@@ -2094,11 +2399,19 @@ func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		t = t.UTC().Add(24*time.Hour - time.Second) // end of day
+		if !t.After(time.Now().UTC()) {
+			http.Error(w, "expires_at must be in the future", http.StatusBadRequest)
+			return
+		}
 		expiresAt = &t
 	}
-	if _, err := s.tokens.Create(owner, kind, label, expiresAt); err != nil {
+	tok, err := s.tokens.Create(owner, kind, label, expiresAt)
+	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
+	}
+	if kind == store.TokenKindAPI {
+		auth.SetFlashCookie(w, newTokenFlashName, "/admin/tokens", tok.Value, s.cfg.SecretKey, s.isSecureRequest(r))
 	}
 	http.Redirect(w, r, "/admin/tokens", http.StatusFound)
 }
@@ -2131,7 +2444,11 @@ func (s *Server) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	r.ParseForm()
+	s.limitBody(w, r, 64*1024)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
 	isAdmin := truthy(r.FormValue("admin"))
@@ -2159,13 +2476,29 @@ func (s *Server) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 		renderErr("password must be at least 8 characters")
 		return
 	}
+	if len(password) > 72 {
+		renderErr("password must be at most 72 bytes")
+		return
+	}
 	hash, err := store.HashPassword(password)
 	if err != nil {
 		renderErr("hash error")
 		return
 	}
 	if err := s.users.Create(username, hash, isAdmin); err != nil {
-		renderErr("username already exists")
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			renderErr("username already exists")
+		} else {
+			s.logger.Printf("adminUserCreate error: %v", err)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusInternalServerError)
+			users, _ := s.users.List()
+			s.render(w, "users.html", map[string]interface{}{
+				"User":        user,
+				"Users":       users,
+				"CreateError": "db error",
+			})
+		}
 		return
 	}
 	http.Redirect(w, r, "/admin/users", http.StatusFound)
@@ -2197,7 +2530,11 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	r.ParseForm()
+	s.limitBody(w, r, 64*1024)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	target := r.PathValue("username")
 
 	// Non-admins can only change their own password
@@ -2206,8 +2543,8 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Non-admins must provide current password
-	if !user.IsAdmin {
+	// Anyone changing their own password (including admins) must verify current_password.
+	if target == user.Username {
 		current := r.FormValue("current_password")
 		if !user.CheckPassword(current) {
 			s.renderUsersOrProfile(w, r, user, target, "current password is incorrect")
@@ -2218,6 +2555,10 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 	newPw := r.FormValue("new_password")
 	if len(newPw) < 8 {
 		s.renderUsersOrProfile(w, r, user, target, "password must be at least 8 characters")
+		return
+	}
+	if len(newPw) > 72 {
+		s.renderUsersOrProfile(w, r, user, target, "password must be at most 72 bytes")
 		return
 	}
 	if newPw != r.FormValue("confirm_password") {
@@ -2258,7 +2599,11 @@ func (s *Server) adminUserToggleAdmin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot change your own admin flag", http.StatusBadRequest)
 		return
 	}
-	r.ParseForm()
+	s.limitBody(w, r, 64*1024)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	isAdmin := truthy(r.FormValue("admin"))
 	if err := s.users.SetAdmin(target, isAdmin); err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
@@ -2296,7 +2641,7 @@ func (s *Server) adminUserDisable(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderUsersOrProfile(w http.ResponseWriter, r *http.Request, user *config.User, target, errMsg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusUnprocessableEntity)
-	if user.IsAdmin {
+	if user.IsAdmin && !strings.Contains(r.Referer(), "/admin/tokens") {
 		users, _ := s.users.List()
 		s.render(w, "users.html", map[string]interface{}{
 			"User":        user,
@@ -2305,13 +2650,19 @@ func (s *Server) renderUsersOrProfile(w http.ResponseWriter, r *http.Request, us
 			"ErrorTarget": target,
 		})
 	} else {
-		userTokens, _ := s.tokens.ListByOwner(user.Username)
+		var userTokens []store.Token
+		if user.IsAdmin {
+			userTokens, _ = s.tokens.ListAll()
+		} else {
+			userTokens, _ = s.tokens.ListByOwner(user.Username)
+		}
 		dbUsers, _ := s.users.List()
 		s.render(w, "tokens.html", map[string]interface{}{
-			"User":   user,
-			"Tokens": userTokens,
-			"Users":  dbUsers,
-			"Error":  errMsg,
+			"User":    user,
+			"Tokens":  userTokens,
+			"Users":   dbUsers,
+			"BaseURL": s.baseURL(r),
+			"Error":   errMsg,
 		})
 	}
 }
@@ -2321,7 +2672,15 @@ func (s *Server) renderUsersOrProfile(w http.ResponseWriter, r *http.Request, us
 func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.User {
 	w.Header().Set("Cache-Control", "private, no-store")
 	sess := auth.GetSession(r, s.cfg.SecretKey)
-	if sess == nil {
+	if sess == nil || !auth.IsWithinMaxAge(sess, s.cfg.SessionMaxAge()) {
+		if sess != nil {
+			auth.ClearSession(w, s.isSecureRequest(r))
+		}
+		http.Redirect(w, r, "/admin/login", http.StatusFound)
+		return nil
+	}
+	if revoked, err := s.users.IsSessionRevoked(sess.Jti); err != nil || revoked {
+		auth.ClearSession(w, s.isSecureRequest(r))
 		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
@@ -2332,13 +2691,18 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.
 		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
-	auth.RefreshSession(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL(), s.isSecureRequest(r))
+	auth.RefreshSessionWithMaxAge(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL(), s.cfg.SessionMaxAge(), s.isSecureRequest(r))
 	return u
 }
 
 func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) *config.User {
-	if u := s.resolveUser(w, r); u != nil {
+	u, throttled := s.resolveUserWithStatus(w, r)
+	if u != nil {
 		return u
+	}
+	if throttled {
+		jsonErr(w, http.StatusTooManyRequests, "too many failed auth attempts, try again later")
+		return nil
 	}
 	jsonErr(w, http.StatusUnauthorized, "unauthorized")
 	return nil
@@ -2351,7 +2715,7 @@ func (s *Server) baseURL(r *http.Request) string {
 		return strings.TrimRight(s.cfg.BaseURL, "/")
 	}
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if r.TLS != nil || (s.isTrustedProxy(r.RemoteAddr) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
@@ -2379,33 +2743,103 @@ func isPrintableText(s string) bool {
 	return float64(nonPrintable)/float64(len(s)) < 0.05
 }
 
-// resolveContentType determines the best content-type for an uploaded file.
-// It prefers the client-supplied ct, falls back to mime-by-extension, then
-// sniffs up to 512 bytes to distinguish text from binary.
+// resolveContentType determines a safe, validated content-type for an uploaded file.
+// Client-supplied headers are parsed with mime.ParseMediaType and checked against
+// the actual bytes so binary payloads cannot spoof text/* and non-images cannot spoof image/*.
 func resolveContentType(ct, filename, filePath string) string {
-	if ct != "" && ct != "application/octet-stream" {
-		return ct
-	}
-	if ext := strings.ToLower(filepath.Ext(filename)); ext != "" {
-		if ext == ".md" || ext == ".markdown" {
-			return "text/markdown; charset=utf-8"
+	mediaType := ""
+	charset := ""
+	if ct != "" {
+		if mt, params, err := mime.ParseMediaType(ct); err == nil && mt != "" {
+			mediaType = strings.ToLower(strings.TrimSpace(mt))
+			if cs := strings.TrimSpace(params["charset"]); cs != "" {
+				// Allow only simple charset tokens (avoid header injection / weird params).
+				ok := len(cs) <= 32
+				for i := 0; i < len(cs) && ok; i++ {
+					c := cs[i]
+					ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+				}
+				if ok {
+					charset = cs
+				}
+			}
 		}
-		if guessed := mime.TypeByExtension(ext); guessed != "" && guessed != "application/octet-stream" {
-			return guessed
+	}
+
+	var buf [512]byte
+	n := 0
+	if f, err := os.Open(filePath); err == nil {
+		n, _ = f.Read(buf[:])
+		f.Close()
+	}
+	printable := n == 0 || isPrintableText(string(buf[:n]))
+	sniffed := baseCT(http.DetectContentType(buf[:n]))
+
+	formatWithCharset := func(mt string) string {
+		if charset != "" && strings.HasPrefix(mt, "text/") {
+			return mt + "; charset=" + charset
 		}
+		return mt
 	}
-	// Sniff file content
-	f, err := os.Open(filePath)
-	if err != nil {
-		return "application/octet-stream"
-	}
-	defer f.Close()
-	buf := make([]byte, 512)
-	n, _ := f.Read(buf)
-	if n > 0 && isPrintableText(string(buf[:n])) {
+
+	if mediaType == "" || mediaType == "application/octet-stream" {
+		if !printable {
+			if ext := strings.ToLower(filepath.Ext(filename)); ext != "" {
+				if guessed := mime.TypeByExtension(ext); guessed != "" {
+					gmt := baseCT(guessed)
+					if gmt != "" && gmt != "application/octet-stream" &&
+						!isTextContent(sql.NullString{String: gmt, Valid: true}) &&
+						gmt != "image/svg+xml" &&
+						(!isImageContent(gmt) || func() bool { _, err := probeImage(filePath); return err == nil }()) {
+						return gmt
+					}
+				}
+			}
+			if sniffed != "" && !strings.HasPrefix(sniffed, "text/") && sniffed != "application/octet-stream" {
+				if !isImageContent(sniffed) {
+					return sniffed
+				}
+				if _, err := probeImage(filePath); err == nil {
+					return sniffed
+				}
+			}
+			return "application/octet-stream"
+		}
+		if ext := strings.ToLower(filepath.Ext(filename)); ext != "" {
+			if ext == ".md" || ext == ".markdown" {
+				return "text/markdown; charset=utf-8"
+			}
+			if guessed := mime.TypeByExtension(ext); guessed != "" && guessed != "application/octet-stream" {
+				return guessed
+			}
+		}
 		return "text/plain; charset=utf-8"
 	}
-	return "application/octet-stream"
+
+	// Verify claimed text/script/SVG types are actually printable text.
+	if n > 0 && !printable && (isTextContent(sql.NullString{String: mediaType, Valid: true}) ||
+		mediaType == "image/svg+xml" ||
+		strings.HasPrefix(mediaType, "application/x-")) {
+		if sniffed != "" && !strings.HasPrefix(sniffed, "text/") && sniffed != "application/octet-stream" {
+			return sniffed
+		}
+		return "application/octet-stream"
+	}
+
+	// Verify claimed raster image types are actually decodable images.
+	if isImageContent(mediaType) {
+		if _, err := probeImage(filePath); err != nil {
+			if n > 0 && !printable {
+				if sniffed != "" && !strings.HasPrefix(sniffed, "text/") && !isImageContent(sniffed) {
+					return sniffed
+				}
+				return "application/octet-stream"
+			}
+			return "text/plain; charset=utf-8"
+		}
+	}
+
+	return formatWithCharset(mediaType)
 }
 
 // hexDump reads up to hexDumpLimit bytes from a file and returns xxd-style output.
@@ -2866,7 +3300,17 @@ func postFormHas(r *http.Request, key string) bool {
 }
 
 func sanitizeFilename(raw string) string {
-	s := strings.TrimSpace(raw)
+	s := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return -1
+		}
+		// Strip Unicode BiDi override/isolate marks to prevent extension spoofing.
+		if (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f {
+			return -1
+		}
+		return r
+	}, raw)
+	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""
 	}
@@ -2874,6 +3318,15 @@ func sanitizeFilename(raw string) string {
 	s = filepath.Base(s)
 	if s == "" || s == "." || s == ".." || s == "/" {
 		return ""
+	}
+	if len(s) > 255 {
+		ext := safeExt(s)
+		keep := 255 - len(ext)
+		if keep < 1 {
+			s = s[:255]
+		} else {
+			s = s[:keep] + ext
+		}
 	}
 	return s
 }
@@ -3006,7 +3459,7 @@ func writeFileAtomic(dest string, data []byte) error {
 		cleanup()
 		return err
 	}
-	if err := tmp.Chmod(0644); err != nil {
+	if err := tmp.Chmod(0600); err != nil {
 		cleanup()
 		return err
 	}

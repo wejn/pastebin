@@ -70,9 +70,9 @@ func filenameForImageType(filename, id, ct string) string {
 	return strings.TrimSuffix(filename, cur) + ext
 }
 
-// swapPasteFile replaces a file-backed paste's content with data, archiving
-// the previous file as a new revision. On any failure the original file is
-// put back in place.
+// swapPasteFile replaces a file-backed paste's content with data, keeping the
+// previous file in place as the archived revision so concurrent readers never
+// see a transient 404. On DB failure the newly written file is removed.
 func (s *Server) swapPasteFile(paste *store.Paste, user *config.User, data []byte, ct, ext, filename, title string) (int, error) {
 	oldPath := paste.FilePath.String
 	dir := filepath.Dir(oldPath)
@@ -80,31 +80,30 @@ func (s *Server) swapPasteFile(paste *store.Paste, user *config.User, data []byt
 	if err != nil {
 		return 0, fmt.Errorf("cannot read current file: %w", err)
 	}
-	newPath := filepath.Join(dir, paste.ID+ext)
-	archive := filepath.Join(dir, paste.ID+".rev-"+newID()+filepath.Ext(oldPath))
-
-	if err := os.Rename(oldPath, archive); err != nil {
-		return 0, fmt.Errorf("cannot archive current file: %w", err)
-	}
+	newPath := filepath.Join(dir, paste.ID+".rev-"+newID()+ext)
 	if err := writeFileAtomic(newPath, data); err != nil {
-		os.Rename(archive, oldPath)
 		return 0, fmt.Errorf("cannot write file: %w", err)
 	}
+	var pruned []string
 	newRev, err := s.store.Update(paste.ID, user.Username, user.IsAdmin, store.UpdateParams{
 		Title:        title,
 		Filename:     filename,
 		ContentType:  ct,
 		FileSize:     int64(len(data)),
 		FilePath:     &newPath,
-		PrevFilePath: archive,
+		PrevFilePath: oldPath,
 		PrevFileSize: st.Size(),
 		EditedBy:     user.Username,
 		SaveRevision: true,
+		MaxRevisions: s.cfg.MaxRevisionsLimit(),
+		PrunedFiles:  &pruned,
 	})
 	if err != nil {
 		os.Remove(newPath)
-		os.Rename(archive, oldPath)
 		return 0, err
+	}
+	for _, rf := range pruned {
+		os.Remove(rf)
 	}
 	return newRev, nil
 }
@@ -136,13 +135,9 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	unlock := s.lockPaste(id)
 	defer unlock()
-	paste, err := s.store.GetAdmin(id)
+	paste, err := s.getOwnedPaste(id, user)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
-		return
-	}
-	if !user.IsAdmin && paste.Owner != user.Username {
-		jsonErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	if !isEditableImage(paste) {
@@ -207,8 +202,8 @@ func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, us
 		jsonErr(w, http.StatusInternalServerError, "cannot read revision file")
 		return
 	}
-	// Archive files keep the original extension (id.rev-xxxx.ext), so a
-	// restored revision lands back under that extension and content type.
+	// Archive files keep the original extension, so a restored revision lands
+	// back under that extension and content type.
 	ct := rev.ContentType.String
 	ext := filepath.Ext(rev.FilePath.String)
 	newRev, err := s.swapPasteFile(paste, user, data, ct, ext, rev.Filename.String, rev.Title.String)
@@ -227,8 +222,7 @@ func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, us
 
 // serveRevisionRaw handles GET /p/{id}/raw?rev=N for owners/admins: streams a
 // historical revision (archived file or text body).
-func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, paste *store.Paste) {
-	user := s.resolveUser(w, r)
+func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, user *config.User, paste *store.Paste) {
 	if user == nil || (!user.IsAdmin && user.Username != paste.Owner) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return

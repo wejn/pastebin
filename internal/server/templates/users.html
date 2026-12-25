@@ -144,6 +144,7 @@ td.actions{min-width:180px;height:72px;vertical-align:middle}
         {{end}}
         <form method="POST" action="/admin/users/{{.Username}}/password" class="pw-form">
           <div class="pw-row">
+            {{if $isSelf}}<input type="password" name="current_password" placeholder="current password" autocomplete="current-password" required>{{end}}
             <input type="password" name="new_password" placeholder="new password" autocomplete="new-password" required>
             <input type="password" name="confirm_password" placeholder="confirm" autocomplete="new-password" required>
             <button type="submit" class="pw-btn" title="set password"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 10-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg></button>
@@ -195,6 +196,7 @@ td.actions{min-width:180px;height:72px;vertical-align:middle}
 
     <!-- Password change always visible on mobile -->
     <form method="POST" action="/admin/users/{{.Username}}/password" class="user-card-pw">
+      {{if $isSelf}}<input type="password" name="current_password" placeholder="current password" autocomplete="current-password" required>{{end}}
       <input type="password" name="new_password" placeholder="new password" autocomplete="new-password" required>
       <input type="password" name="confirm_password" placeholder="confirm password" autocomplete="new-password" required>
       <button type="submit" class="pw-btn" style="align-self:flex-start" title="set password"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 10-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg> set password</button>

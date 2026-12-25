@@ -120,6 +120,16 @@ tr:hover td{background:var(--surface)}
     </form>
   </div>
 
+  {{if .NewToken}}
+  <div class="create-form" style="border-color:var(--accent)">
+    <h2 style="color:var(--accent)">new api token &mdash; copy now, it will not be shown again</h2>
+    <div class="form-row">
+      <span class="token-val" id="new-token-val" onclick="copyToken(this.textContent, this)" title="click to copy" style="word-break:break-all">{{.NewToken}}</span>
+      <span class="copied" id="copied-new">copied!</span>
+    </div>
+  </div>
+  {{end}}
+
   {{if .Tokens}}
   <!-- Desktop table -->
   <table class="desktop-table">
@@ -138,10 +148,14 @@ tr:hover td{background:var(--surface)}
     <tr>
       {{if $.User.IsAdmin}}<td>{{.Owner}}</td>{{end}}
       <td>
+        {{if eq .Kind "api"}}
+        <span class="token-val{{if $expired}} expired{{end}}" style="cursor:default" title="hashed API token (shown once on creation)">{{if .Prefix}}{{.Prefix}}••••••••{{else}}••••••••{{end}}</span>
+        {{else}}
         <span class="token-val{{if $expired}} expired{{end}}" onclick="copyToken('{{.Value}}', this)" title="click to copy">{{.Value}}</span>
         <span class="copied" id="copied-{{.ID}}">copied!</span>
-        {{if and (eq .Kind "inbox") (not $expired)}}
+        {{if not $expired}}
         <a class="inbox-link" href="/inbox/{{.Value}}" target="_blank" rel="noopener noreferrer"> [inbox page]</a>
+        {{end}}
         {{end}}
       </td>
       <td><span class="kind-badge {{.Kind}}">{{.Kind}}</span></td>
@@ -166,7 +180,11 @@ tr:hover td{background:var(--surface)}
     <div class="tok-card-top">
       <div class="tok-val-wrap">
         <span class="kind-badge {{.Kind}}" style="width:fit-content">{{.Kind}}</span>
+        {{if eq .Kind "api"}}
+        <span class="tok-val{{if $expired}} expired{{end}}" style="cursor:default" title="hashed API token">{{if .Prefix}}{{.Prefix}}••••••••{{else}}••••••••{{end}}</span>
+        {{else}}
         <span class="tok-val{{if $expired}} expired{{end}}" onclick="copyTokenMobile('{{.Value}}', this)" title="tap to copy">{{.Value}}</span>
+        {{end}}
       </div>
     </div>
     <div class="tok-meta">
