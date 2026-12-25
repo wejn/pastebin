@@ -486,7 +486,10 @@ func TestSharing(t *testing.T) {
 		req, _ := http.NewRequest("POST", h.url("/api/paste/"+pr.ID+"/share"), strings.NewReader("username=alice"))
 		req.Header.Set("Authorization", "Bearer "+h.bobToken)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		resp, _ := http.DefaultClient.Do(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
 			t.Error("bob should not be able to share alice's paste")
@@ -571,7 +574,33 @@ func TestTokens(t *testing.T) {
 		defer resp.Body.Close()
 		h.assertRedirect(resp)
 
-		// List tokens and find the new one
+		// Fetch /admin/tokens once to get the show-once API token from the flash banner
+		tokPage := h.get(aliceSession, "/admin/tokens")
+		tokHTML := readBody(tokPage)
+		tokPage.Body.Close()
+		h.assertStatus(tokPage, http.StatusOK)
+		const marker = `id="new-token-val"`
+		idx := strings.Index(tokHTML, marker)
+		if idx < 0 {
+			t.Fatalf("expected show-once API token banner on /admin/tokens")
+		}
+		rest := tokHTML[idx:]
+		gt := strings.IndexByte(rest, '>')
+		lt := strings.Index(rest[gt+1:], "</span>")
+		if gt < 0 || lt < 0 {
+			t.Fatalf("could not parse new-token-val span")
+		}
+		rawToken := rest[gt+1 : gt+1+lt]
+
+		// Second load must NOT contain the plaintext API token
+		tokPage2 := h.get(aliceSession, "/admin/tokens")
+		tokHTML2 := readBody(tokPage2)
+		tokPage2.Body.Close()
+		if strings.Contains(tokHTML2, rawToken) {
+			t.Errorf("second GET /admin/tokens leaked plaintext API token")
+		}
+
+		// List tokens and find the new one's ID
 		toks, err := h.ts.ListByOwner("alice")
 		if err != nil {
 			t.Fatalf("list tokens: %v", err)
@@ -585,9 +614,12 @@ func TestTokens(t *testing.T) {
 		if newTok == nil {
 			t.Fatal("newly created token not found")
 		}
+		if newTok.Value != "" {
+			t.Errorf("ListByOwner must not return plaintext API token value, got %q", newTok.Value)
+		}
 
 		// Token works for API
-		r, _ := h.createPasteAPI(newTok.Value, pasteOpts{body: "via new token"})
+		r, _ := h.createPasteAPI(rawToken, pasteOpts{body: "via new token"})
 		r.Body.Close()
 		h.assertStatus(r, http.StatusOK)
 
@@ -597,7 +629,7 @@ func TestTokens(t *testing.T) {
 		h.assertRedirect(revokeResp)
 
 		// Token no longer works
-		r2, _ := h.createPasteAPI(newTok.Value, pasteOpts{body: "should fail"})
+		r2, _ := h.createPasteAPI(rawToken, pasteOpts{body: "should fail"})
 		r2.Body.Close()
 		h.assertStatus(r2, http.StatusUnauthorized)
 	})
