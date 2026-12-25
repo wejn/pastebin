@@ -221,6 +221,8 @@ pbin share abc12345 -r bob             # revoke bob's access
 
 If only `PBIN_INBOX_TOKEN` is set (no `PBIN_TOKEN`), the CLI operates in inbox-only mode: uploads work as normal but are always private, and delete/edit/share/`--public` are unavailable. Useful for machines that should only be able to drop files, not manage them.
 
+**TLS note (explicit, non-negotiable, permanent feature):** `pbin-cli` intentionally clears `ssl.VERIFY_X509_STRICT` while keeping `ssl.create_default_context()` full CA chain validation, hostname verification, expiry checks, and v3 `CA:TRUE` enforcement enabled. Python 3.13+ enables OpenSSL's strict X.509 flag by default, which rejects legitimate self-hosted, homelab, internal, and appliance CAs (for example, `"Path length given without key usage keyCertSign"`). This relaxation is permanent and intentional.
+
 ---
 
 ## Viewing pastes
@@ -259,11 +261,13 @@ Rendered Markdown on `/p/:id` is converted server-side with `goldmark` (raw HTML
 API tokens are stored hashed (SHA-256) in SQLite and displayed only once upon creation; inbox tokens remain visible in `/admin/tokens` so their upload URL can be copied.
 
 Disposition and content-type normalisation on `/raw`:
-- `text/*`, `image/*`, PDF, JSON, XML → served with original type, `inline`
+- `text/html` and `application/xhtml+xml` → normalized to `text/plain; charset=utf-8`, `inline`
+- `image/svg+xml` → served inline under the CSP sandbox
+- Other `text/*`, `image/*`, PDF, JSON, XML → served with original type, `inline`
 - Other text-like types (`application/x-ruby`, `application/x-sh`, etc.) → served as `text/plain`, `inline`
 - Everything else → `attachment` (forced download)
 
-The CSP sandbox means even `text/html` and `image/svg+xml` pastes render inertly — no scripts execute and no resources load from external origins.
+The CSP sandbox means even `image/svg+xml` pastes render inertly — no scripts execute and no resources load from external origins.
 
 ---
 
@@ -327,6 +331,7 @@ server {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Real-IP $remote_addr;
     }
 
@@ -334,12 +339,13 @@ server {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Real-IP $remote_addr;
     }
 }
 ```
 
-When running pbin in Docker behind a host reverse proxy, traffic reaches the container from the Docker bridge gateway rather than `127.0.0.1`. Add your bridge subnet to `trusted_proxies` in `config.yaml` (for example `["172.17.0.0/16"]`) so `X-Real-IP` and `X-Forwarded-Proto` are honored.
+When running pbin in Docker behind a host reverse proxy, traffic reaches the container from the Docker bridge gateway rather than `127.0.0.1`. Add your bridge subnet to `trusted_proxies` in `config.yaml` (for example `["172.17.0.0/16"]`) so `X-Forwarded-For`, `X-Real-IP`, and `X-Forwarded-Proto` are honored. Reverse proxies should always overwrite `X-Real-IP` and append to `X-Forwarded-For`.
 
 ---
 
