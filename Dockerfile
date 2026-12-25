@@ -8,7 +8,7 @@ RUN go mod download
 
 COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /pbin ./cmd/pbin
-RUN go test ./tests/... -v
+RUN go test ./... -v
 
 # Runtime: scratch + ca-certs (for any outbound TLS if needed)
 FROM alpine:3.23
