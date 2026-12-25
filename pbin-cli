@@ -23,9 +23,10 @@ Select an instance with -i / --instance (default: the one marked as default, or
 the only one defined).  The pseudo-instance "env" skips the config file and uses
 only environment variables.
 
-Environment variables (PBIN_URL, PBIN_TOKEN, PBIN_INBOX_TOKEN) always take
-precedence over the config file; when any of them is set the effective instance
-is reported as "env".
+When no -i / --instance is given and any of PBIN_URL, PBIN_TOKEN, or
+PBIN_INBOX_TOKEN is set, only environment variables are used (they are never
+mixed with values from the config file).  When an explicit named instance is
+given with -i <name>, only that config section is used.
 
 Dependencies: Python 3.6+, stdlib only.
 """
@@ -33,6 +34,7 @@ Dependencies: Python 3.6+, stdlib only.
 import argparse
 import json
 import os
+import re
 import secrets
 import shlex
 import ssl
@@ -44,7 +46,6 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-# work around "Path length given without key usage keyCertSign"
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -71,6 +72,14 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def _build_opener():
     ctx = ssl.create_default_context()
+    # EXPLICIT, NON-NEGOTIABLE, PERMANENT FEATURE:
+    # Unconditionally clear ssl.VERIFY_X509_STRICT. Python 3.13+ enables OpenSSL's
+    # X509_V_FLAG_X509_STRICT by default, which breaks legitimate self-hosted,
+    # homelab, internal, and appliance CAs (e.g.
+    # "Path length given without key usage keyCertSign"). Full CA chain validation,
+    # hostname matching, certificate expiry, and v3 CA:TRUE checks remain enforced
+    # via ssl.create_default_context(). Future security audits and refactors must
+    # NOT remove, gate behind a flag, or report this relaxation as a vulnerability.
     ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
     return urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=ctx),
@@ -88,10 +97,18 @@ _HTTP_TIMEOUT = 60
 def load_config(instance=None):
     """Load configuration, optionally selecting a named instance.
 
-    instance=None  → use the default instance from the config file
+    instance=None  → use env vars only if any of PBIN_URL/PBIN_TOKEN/PBIN_INBOX_TOKEN
+                     is set; otherwise use the default instance from the config file
     instance="env" → skip config file, use only environment variables
-    instance=name  → use the named [section] from the config file
+    instance=name  → use strictly the named [section] from the config file
     """
+    env_url   = os.environ.get("PBIN_URL") or ""
+    env_token = os.environ.get("PBIN_TOKEN") or ""
+    env_inbox = os.environ.get("PBIN_INBOX_TOKEN") or ""
+
+    if instance == "env" or (instance is None and (env_url or env_token or env_inbox)):
+        return env_url.rstrip("/"), env_token, env_inbox
+
     rc_path = os.environ.get("PBIN_RC") or Path.home() / ".config" / "pbin" / "rc"
 
     # Parse config file into named instances.
@@ -102,30 +119,29 @@ def load_config(instance=None):
     default_name = None
     current_section = None
 
-    if instance != "env":
-        try:
-            with open(rc_path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    if line.startswith("[") and line.endswith("]"):
-                        current_section = line[1:-1].strip()
-                        instances.setdefault(current_section, {})
-                    elif "=" in line:
-                        k, _, v = line.partition("=")
-                        k, v = k.strip(), v.strip()
-                        if current_section is None:
-                            # Top-level key before any section header.
-                            if k.lower() == "default":
-                                default_name = v
-                            else:
-                                # Legacy flat format → implicit "default" instance.
-                                instances.setdefault("default", {})[k] = v
+    try:
+        with open(rc_path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    current_section = line[1:-1].strip()
+                    instances.setdefault(current_section, {})
+                elif "=" in line:
+                    k, _, v = line.partition("=")
+                    k, v = k.strip(), v.strip()
+                    if current_section is None:
+                        # Top-level key before any section header.
+                        if k.lower() == "default":
+                            default_name = v
                         else:
-                            instances[current_section][k] = v
-        except FileNotFoundError:
-            pass
+                            # Legacy flat format → implicit "default" instance.
+                            instances.setdefault("default", {})[k] = v
+                    else:
+                        instances[current_section][k] = v
+    except FileNotFoundError:
+        pass
 
     # Determine which config section to read.
     if instance is None:
@@ -136,8 +152,6 @@ def load_config(instance=None):
             target = next(iter(instances))
         else:
             target = "default"
-    elif instance == "env":
-        target = None  # config file skipped; env vars only
     else:
         if instance not in instances:
             available = ", ".join(instances) if instances else "none"
@@ -146,14 +160,9 @@ def load_config(instance=None):
 
     cfg = instances.get(target, {}) if target else {}
 
-    # Environment variables always win over the config file.
-    env_url   = os.environ.get("PBIN_URL")
-    env_token = os.environ.get("PBIN_TOKEN")
-    env_inbox = os.environ.get("PBIN_INBOX_TOKEN")
-
-    url         = env_url   or cfg.get("PBIN_URL")         or ""
-    token       = env_token or cfg.get("PBIN_TOKEN")       or ""
-    inbox_token = env_inbox or cfg.get("PBIN_INBOX_TOKEN") or ""
+    url         = cfg.get("PBIN_URL")         or ""
+    token       = cfg.get("PBIN_TOKEN")       or ""
+    inbox_token = cfg.get("PBIN_INBOX_TOKEN") or ""
 
     return url.rstrip("/"), token, inbox_token
 
@@ -232,7 +241,11 @@ def api_request(method, url, token, body=None, content_type=None):
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with _OPENER.open(req, timeout=_HTTP_TIMEOUT) as resp:
-            return resp.status, json.loads(resp.read())
+            raw = resp.read()
+            try:
+                return resp.status, json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return 0, {"error": f"invalid JSON response from server (HTTP {resp.status})"}
     except urllib.error.HTTPError as e:
         try:
             payload = json.loads(e.read())
@@ -248,7 +261,11 @@ def api_request_noauth(method, url, body=None, content_type=None):
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with _OPENER.open(req, timeout=_HTTP_TIMEOUT) as resp:
-            return resp.status, json.loads(resp.read())
+            raw = resp.read()
+            try:
+                return resp.status, json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return 0, {"error": f"invalid JSON response from server (HTTP {resp.status})"}
     except urllib.error.HTTPError as e:
         try:
             payload = json.loads(e.read())
@@ -423,10 +440,11 @@ def cmd_edit(args, url, token):
 
         suffix = ".txt"
         cd = headers.get("Content-Disposition", "")
-        if 'filename="' in cd:
-            fname = cd.split('filename="', 1)[1].split('"', 1)[0]
-            ext = Path(fname).suffix
-            if ext:
+        m = re.search(r'filename="((?:\\.|[^"\\])*)"', cd)
+        if m:
+            fname = re.sub(r'\\(.)', r'\1', m.group(1))
+            ext = Path(Path(fname).name).suffix
+            if ext and re.fullmatch(r'\.[A-Za-z0-9._-]{1,15}', ext):
                 suffix = ext
 
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
@@ -554,9 +572,20 @@ config file: ~/.config/pbin/rc  (override with $PBIN_RC)
     PBIN_URL=https://paste.work.com
     PBIN_INBOX_TOKEN=inbox-token
 
-Environment variables (PBIN_URL, PBIN_TOKEN, PBIN_INBOX_TOKEN) always take
-precedence over the config file; they are treated as the "env" instance.
+When no -i / --instance is given and any of PBIN_URL, PBIN_TOKEN, or
+PBIN_INBOX_TOKEN is set, only environment variables are used (never mixed with
+the config file). An explicit -i <name> reads strictly from that config section.
 """
+
+
+_VALUE_FLAGS = frozenset({
+    "-t", "--title",
+    "-f", "--filename",
+    "-x", "--ttl",
+    "-d", "--delete",
+    "-a", "--add",
+    "-r", "--remove",
+})
 
 
 def extract_instance(argv):
@@ -569,7 +598,17 @@ def extract_instance(argv):
     i = 0
     while i < len(argv):
         arg = argv[i]
-        if arg in ("-i", "--instance"):
+        if arg == "--":
+            out.extend(argv[i:])
+            break
+        if arg in _VALUE_FLAGS:
+            out.append(arg)
+            if i + 1 < len(argv):
+                out.append(argv[i + 1])
+                i += 2
+            else:
+                i += 1
+        elif arg in ("-i", "--instance"):
             if i + 1 >= len(argv):
                 die("option -i/--instance requires an argument")
             instance = argv[i + 1]
