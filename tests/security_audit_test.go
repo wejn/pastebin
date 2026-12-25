@@ -2,12 +2,18 @@ package tests
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"net/url"
 	"os"
 	"os/exec"
@@ -17,6 +23,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/wejn/pastebin/internal/auth"
 	"github.com/wejn/pastebin/internal/config"
@@ -927,7 +935,9 @@ func TestSecurityAudit_Round2(t *testing.T) {
 			t.Errorf("expected binary stdin stored as octet-stream/.bin, got ct=%q name=%q", p.ContentType.String, p.Filename.String)
 		}
 
-		// Verify _SafeRedirectHandler strips Authorization cross-origin and VERIFY_X509_STRICT stays cleared
+		// Verify _SafeRedirectHandler strips Authorization cross-origin and that
+		// ssl.VERIFY_X509_STRICT stays cleared — an EXPLICIT, NON-NEGOTIABLE,
+		// PERMANENT FEATURE of pbin-cli for self-hosted/internal CA compatibility.
 		pyCheck := fmt.Sprintf(`
 import importlib.util, importlib.machinery, urllib.request, ssl
 loader = importlib.machinery.SourceFileLoader("pbin_cli", %q)
@@ -996,3 +1006,790 @@ assert any(not (h._context.verify_flags & ssl.VERIFY_X509_STRICT) for h in mod._
 		}
 	})
 }
+
+func TestSecurityAudit_Round3(t *testing.T) {
+	t.Run("length caps on title, label, and linkify URL", func(t *testing.T) {
+		h := newHarness(t)
+		longTitle := strings.Repeat("t", 257)
+		resp, _ := h.createPasteAPI(h.aliceToken, pasteOpts{body: "hi", title: longTitle})
+		h.assertStatus(resp, http.StatusBadRequest)
+
+		resp, _ = h.createPasteInbox(h.inboxToken, pasteOpts{body: "hi", title: longTitle})
+		h.assertStatus(resp, http.StatusBadRequest)
+
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "hi", public: true})
+		form := url.Values{"title": {longTitle}}.Encode()
+		req, _ := http.NewRequest("PUT", h.url("/api/paste/"+pr.ID), strings.NewReader(form))
+		req.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		updResp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updResp.Body.Close()
+		h.assertStatus(updResp, http.StatusBadRequest)
+
+		aliceSession := h.loginAs("alice")
+		tokForm := url.Values{"kind": {"api"}, "label": {strings.Repeat("l", 129)}}.Encode()
+		tokResp := h.postForm(aliceSession, "/admin/tokens", tokForm)
+		tokResp.Body.Close()
+		h.assertStatus(tokResp, http.StatusBadRequest)
+
+		// >2048-byte leading URL must not be linkified on /p/{id} or /admin
+		longURL := "https://example.com/" + strings.Repeat("a", 2050)
+		_, urlPaste := h.createPasteAPI(h.aliceToken, pasteOpts{body: longURL, public: true})
+		r := h.get(nil, "/p/"+urlPaste.ID)
+		pBody := readBody(r)
+		r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+		if strings.Contains(pBody, `href="`+longURL+`"`) {
+			t.Errorf("overlong URL was linkified on /p/%s", urlPaste.ID)
+		}
+
+		r = h.get(aliceSession, "/admin")
+		adminBody := readBody(r)
+		r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+		if strings.Contains(adminBody, `href="`+longURL+`"`) {
+			t.Errorf("overlong URL was linkified on /admin")
+		}
+	})
+
+	t.Run("session revocation on logout covers SessionMaxAge for refreshed siblings", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "test.db")
+		hash, err := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			ListenAddr:        ":0",
+			DatabasePath:      dbPath,
+			UploadsDir:        filepath.Join(dir, "uploads"),
+			MaxFileSize:       1024 * 1024,
+			SessionTTLDays:    1,
+			SessionMaxAgeDays: 10,
+			SecretKey:         "test-secret-key-32-bytes-minimum!",
+			Users:             []config.User{{Username: "alice", PasswordHash: string(hash), IsAdmin: true}},
+		}
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer database.Close()
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		defer hs.Close()
+
+		t0 := time.Now().UTC().Truncate(time.Second)
+		origNow := auth.Now
+		auth.Now = func() time.Time { return t0 }
+		defer func() { auth.Now = origNow }()
+
+		alice := &config.User{Username: "alice", PasswordHash: string(hash), IsAdmin: true}
+		rec1 := httptest.NewRecorder()
+		auth.SetSession(rec1, alice, cfg.SecretKey, cfg.SessionTTL(), false)
+		c1 := rec1.Result().Cookies()[0]
+
+		req1, _ := http.NewRequest("GET", hs.URL+"/admin", nil)
+		req1.AddCookie(c1)
+		s1 := auth.GetSession(req1, cfg.SecretKey)
+		if s1 == nil || s1.Jti == "" {
+			t.Fatal("failed to extract initial session")
+		}
+
+		// Logout using the older cookie c1.
+		logoutReq, _ := http.NewRequest("POST", hs.URL+"/admin/logout", nil)
+		logoutReq.AddCookie(c1)
+		logoutClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		logoutResp, err := logoutClient.Do(logoutReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		logoutResp.Body.Close()
+
+		var expiresAt int64
+		if err := database.QueryRow(`SELECT expires_at FROM revoked_sessions WHERE jti = ?`, s1.Jti).Scan(&expiresAt); err != nil {
+			t.Fatalf("query revoked_sessions: %v", err)
+		}
+		wantMin := s1.Iat + int64(cfg.SessionMaxAge().Seconds())
+		if expiresAt < wantMin {
+			t.Fatalf("revoked_sessions.expires_at = %d, want >= %d (SessionMaxAge bound)", expiresAt, wantMin)
+		}
+
+		// Advance past c1's original Exp (but still within SessionMaxAge) and purge.
+		auth.Now = func() time.Time { return t0.Add(2 * 24 * time.Hour) }
+		if err := us.PurgeRevokedSessions(); err != nil {
+			t.Fatal(err)
+		}
+		revoked, err := us.IsSessionRevoked(s1.Jti)
+		if err != nil || !revoked {
+			t.Fatalf("expected session JTI to remain revoked after c1.Exp (revoked=%v, err=%v)", revoked, err)
+		}
+	})
+
+	t.Run("Bearer auth does not fall through to session cookie", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "private", public: false})
+
+		for _, badTok := range []string{"invalid-bearer-token", h.inboxToken} {
+			req, _ := http.NewRequest("GET", h.url("/p/"+pr.ID), nil)
+			req.Header.Set("Authorization", "Bearer "+badTok)
+			resp, err := aliceSession.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			// Must treat request as unauthenticated (403 on private paste), not fall through to alice's cookie (200).
+			h.assertStatus(resp, http.StatusForbidden)
+
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			mw.WriteField("body", "should fail")
+			mw.Close()
+			preq, _ := http.NewRequest("POST", h.url("/api/paste"), &buf)
+			preq.Header.Set("Content-Type", mw.FormDataContentType())
+			preq.Header.Set("Authorization", "Bearer "+badTok)
+			presp, err := aliceSession.Do(preq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			presp.Body.Close()
+			h.assertStatus(presp, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("percent-encoded inbox path is redacted in access logs", func(t *testing.T) {
+		h := newHarness(t)
+		var mu sync.Mutex
+		var buf bytes.Buffer
+		h.s.SetLogger(log.New(&syncWriter{mu: &mu, buf: &buf}, "", 0))
+
+		resp := h.get(nil, "/%69nbox/"+h.inboxToken)
+		resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+
+		mu.Lock()
+		logged := buf.String()
+		mu.Unlock()
+		if !strings.Contains(logged, "/inbox/[redacted]") {
+			t.Errorf("expected redacted inbox path in log, got %q", logged)
+		}
+		if strings.Contains(logged, h.inboxToken) {
+			t.Errorf("inbox token leaked in log: %q", logged)
+		}
+	})
+
+	t.Run("XFF precedence over X-Real-IP, inbox GET rate limit, per-(user,IP) login limiter", func(t *testing.T) {
+		h := newHarness(t)
+		// 1. Exhaust inboxFailLimiter under XFF 203.0.113.10 while rotating X-Real-IP.
+		for i := 0; i < 30; i++ {
+			req, _ := http.NewRequest("GET", h.url("/inbox/nonexistent-token-xyz"), nil)
+			req.Header.Set("X-Forwarded-For", "203.0.113.10")
+			req.Header.Set("X-Real-IP", fmt.Sprintf("198.51.100.%d", i+1))
+			r, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+			if r.StatusCode != http.StatusNotFound {
+				t.Fatalf("attempt %d: got status %d, want 404", i+1, r.StatusCode)
+			}
+		}
+		req429, _ := http.NewRequest("GET", h.url("/inbox/nonexistent-token-xyz"), nil)
+		req429.Header.Set("X-Forwarded-For", "203.0.113.10")
+		req429.Header.Set("X-Real-IP", "198.51.100.200")
+		r429, err := http.DefaultClient.Do(req429)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r429.Body.Close()
+		h.assertStatus(r429, http.StatusTooManyRequests)
+
+		// Different XFF with same spoofed X-Real-IP must NOT be blocked.
+		reqOK, _ := http.NewRequest("GET", h.url("/inbox/"+h.inboxToken), nil)
+		reqOK.Header.Set("X-Forwarded-For", "203.0.113.11")
+		reqOK.Header.Set("X-Real-IP", "198.51.100.200")
+		rOK, err := http.DefaultClient.Do(reqOK)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rOK.Body.Close()
+		h.assertStatus(rOK, http.StatusOK)
+
+		// 2. Per-(user, IP) login limiter: 10 failures for alice on IP .20 throttle .20,
+		// but alice can still log in from IP .21.
+		noRedir := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		for i := 0; i < 10; i++ {
+			form := url.Values{"username": {"alice"}, "password": {"wrong"}}.Encode()
+			lreq, _ := http.NewRequest("POST", h.url("/admin/login"), strings.NewReader(form))
+			lreq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			lreq.Header.Set("X-Forwarded-For", "203.0.113.20")
+			lr, err := noRedir.Do(lreq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lr.Body.Close()
+		}
+		formBad := url.Values{"username": {"alice"}, "password": {"alicepw"}}.Encode()
+		blockedReq, _ := http.NewRequest("POST", h.url("/admin/login"), strings.NewReader(formBad))
+		blockedReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		blockedReq.Header.Set("X-Forwarded-For", "203.0.113.20")
+		blockedResp, err := noRedir.Do(blockedReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blockedResp.Body.Close()
+		h.assertStatus(blockedResp, http.StatusTooManyRequests)
+
+		goodReq, _ := http.NewRequest("POST", h.url("/admin/login"), strings.NewReader(formBad))
+		goodReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		goodReq.Header.Set("X-Forwarded-For", "203.0.113.21")
+		goodResp, err := noRedir.Do(goodReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		goodResp.Body.Close()
+		h.assertStatus(goodResp, http.StatusFound)
+	})
+
+	t.Run("content-type promotion, rename guards, and /raw HTML normalization", func(t *testing.T) {
+		h := newHarness(t)
+		// Binary file named evil.md stays octet-stream, hex-dumped, attachment on /raw, non-editable.
+		binData := []byte{0x89, 0x00, 0x01, 0x02, 'H', 'e', 'l', 'l', 'o', 0x00}
+		_, binPr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "evil.md",
+			fileContent: binData,
+			fileType:    "application/octet-stream",
+			public:      true,
+		})
+		bp, err := h.st.GetAdmin(binPr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bp.ContentType.String != "application/octet-stream" {
+			t.Errorf("evil.md binary ct = %q, want application/octet-stream", bp.ContentType.String)
+		}
+		rawResp := h.get(nil, "/p/"+binPr.ID+"/raw")
+		rawResp.Body.Close()
+		h.assertHeader(rawResp, "Content-Disposition", "attachment")
+		viewResp := h.get(nil, "/p/"+binPr.ID)
+		viewBody := readBody(viewResp)
+		viewResp.Body.Close()
+		if !strings.Contains(viewBody, "00000000:") {
+			t.Errorf("expected hex dump for binary evil.md")
+		}
+		editForm := url.Values{"body": {"overwrite"}}.Encode()
+		editReq, _ := http.NewRequest("PUT", h.url("/api/paste/"+binPr.ID), strings.NewReader(editForm))
+		editReq.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		editReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		editResp, err := http.DefaultClient.Do(editReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		editResp.Body.Close()
+		h.assertStatus(editResp, http.StatusUnprocessableEntity)
+
+		// Plain text named fake.png uploaded as octet-stream must NOT be stored as image/png.
+		_, fakePng := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "fake.png",
+			fileContent: []byte("just plain text"),
+			fileType:    "application/octet-stream",
+		})
+		fp, err := h.st.GetAdmin(fakePng.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fp.ContentType.String == "image/png" {
+			t.Errorf("plain text fake.png was stored as image/png")
+		}
+
+		// text/html served on /raw as text/plain; charset=utf-8.
+		_, htmlPr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "page.html",
+			fileContent: []byte("<script>alert(1)</script>"),
+			fileType:    "text/html",
+			public:      true,
+		})
+		hr := h.get(nil, "/p/"+htmlPr.ID+"/raw")
+		hr.Body.Close()
+		h.assertHeader(hr, "Content-Type", "text/plain; charset=utf-8")
+
+		// Valid PNG cannot be renamed to .md (422).
+		var pngBuf bytes.Buffer
+		img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		img.Set(0, 0, color.RGBA{255, 0, 0, 255})
+		if err := png.Encode(&pngBuf, img); err != nil {
+			t.Fatal(err)
+		}
+		_, imgPr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "pic.png",
+			fileContent: pngBuf.Bytes(),
+			fileType:    "image/png",
+		})
+		renImg := url.Values{"filename": {"note.md"}}.Encode()
+		renImgReq, _ := http.NewRequest("PUT", h.url("/api/paste/"+imgPr.ID), strings.NewReader(renImg))
+		renImgReq.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		renImgReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		renImgResp, err := http.DefaultClient.Do(renImgReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		renImgResp.Body.Close()
+		h.assertStatus(renImgResp, http.StatusUnprocessableEntity)
+
+		// Binary blob cannot be renamed to .zip (422).
+		_, blobPr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "blob.bin",
+			fileContent: binData,
+			fileType:    "application/octet-stream",
+		})
+		renZip := url.Values{"filename": {"fake.zip"}}.Encode()
+		renZipReq, _ := http.NewRequest("PUT", h.url("/api/paste/"+blobPr.ID), strings.NewReader(renZip))
+		renZipReq.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		renZipReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		renZipResp, err := http.DefaultClient.Do(renZipReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		renZipResp.Body.Close()
+		h.assertStatus(renZipResp, http.StatusUnprocessableEntity)
+	})
+
+	t.Run("ZIP EOCD entry limit rejects huge entry counts safely", func(t *testing.T) {
+		h := newHarness(t)
+		eocd := make([]byte, 22)
+		copy(eocd[0:4], []byte("PK\x05\x06"))
+		binary.LittleEndian.PutUint16(eocd[8:10], 25000)
+		binary.LittleEndian.PutUint16(eocd[10:12], 25000)
+		_, zp := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "bomb.zip",
+			fileContent: eocd,
+			fileType:    "application/zip",
+			public:      true,
+		})
+		r := h.get(nil, "/p/"+zp.ID)
+		body := readBody(r)
+		r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+		if !strings.Contains(body, "too many entries") {
+			t.Errorf("expected 'too many entries' message for crafted EOCD")
+		}
+	})
+
+	t.Run("atomic text edit swap and >10MB multipart non-file body", func(t *testing.T) {
+		h := newHarness(t)
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "v1", public: true})
+		p1, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldPath := p1.FilePath.String
+		newContent := "version two updated body"
+		form := url.Values{"body": {newContent}}.Encode()
+		req, _ := http.NewRequest("PUT", h.url("/api/paste/"+pr.ID), strings.NewReader(form))
+		req.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+
+		p2, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p2.FilePath.String == oldPath {
+			t.Errorf("expected new file path after atomic text edit, still %q", oldPath)
+		}
+		h.assertFileGone(oldPath)
+		rr := h.get(nil, "/p/"+pr.ID+"/raw")
+		rr.Body.Close()
+		h.assertStatus(rr, http.StatusOK)
+		if got := rr.Header.Get("Content-Length"); got != fmt.Sprintf("%d", len(newContent)) {
+			t.Errorf("Content-Length = %q, want %d", got, len(newContent))
+		}
+
+		// >10MB non-file multipart body field succeeds when MaxFileSize = 12MB.
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "big.db")
+		hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), 4)
+		bigCfg := &config.Config{
+			ListenAddr:   ":0",
+			DatabasePath: dbPath,
+			UploadsDir:   filepath.Join(dir, "uploads"),
+			MaxFileSize:  12 * 1024 * 1024,
+			SecretKey:    "test-secret-key-32-bytes-minimum!",
+			Users:        []config.User{{Username: "alice", PasswordHash: string(hash), IsAdmin: true}},
+		}
+		bigDB, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer bigDB.Close()
+		bigSt := store.New(bigDB)
+		bigTs := store.NewTokenStore(bigDB)
+		bigUs := store.NewUserStore(bigDB)
+		if err := bigUs.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		tok, err := bigTs.Create("alice", store.TokenKindAPI, "big", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bigSrv, err := server.New(bigCfg, bigSt, bigTs, bigUs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bigSrv.SetLogger(log.New(io.Discard, "", 0))
+		bigHS := httptest.NewServer(bigSrv)
+		defer bigHS.Close()
+
+		var mbuf bytes.Buffer
+		mw := multipart.NewWriter(&mbuf)
+		hdr := make(textproto.MIMEHeader)
+		hdr.Set("Content-Disposition", `form-data; name="body"`)
+		fw, _ := mw.CreatePart(hdr)
+		fw.Write(bytes.Repeat([]byte("A"), 11*1024*1024))
+		mw.Close()
+		breq, _ := http.NewRequest("POST", bigHS.URL+"/api/paste", &mbuf)
+		breq.Header.Set("Content-Type", mw.FormDataContentType())
+		breq.Header.Set("Authorization", "Bearer "+tok.Value)
+		bresp, err := http.DefaultClient.Do(breq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bresp.Body.Close()
+		if bresp.StatusCode != http.StatusOK {
+			t.Fatalf("11MB multipart non-file body got status %d, want 200", bresp.StatusCode)
+		}
+	})
+
+	t.Run("pruned revision diff and no-op revision numbering", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "rev.db")
+		hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), 4)
+		cfg := &config.Config{
+			ListenAddr:   ":0",
+			DatabasePath: dbPath,
+			UploadsDir:   filepath.Join(dir, "uploads"),
+			MaxFileSize:  1024 * 1024,
+			MaxRevisions: 2,
+			SecretKey:    "test-secret-key-32-bytes-minimum!",
+			Users:        []config.User{{Username: "alice", PasswordHash: string(hash), IsAdmin: true}},
+		}
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer database.Close()
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		tok, err := ts.Create("alice", store.TokenKindAPI, "rev", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		defer hs.Close()
+
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		mw.WriteField("body", "v1")
+		mw.Close()
+		creq, _ := http.NewRequest("POST", hs.URL+"/api/paste", &buf)
+		creq.Header.Set("Content-Type", mw.FormDataContentType())
+		creq.Header.Set("Authorization", "Bearer "+tok.Value)
+		cresp, err := http.DefaultClient.Do(creq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pr pasteResp
+		json.NewDecoder(cresp.Body).Decode(&pr)
+		cresp.Body.Close()
+
+		putBody := func(body string) map[string]any {
+			f := url.Values{"body": {body}}.Encode()
+			r, _ := http.NewRequest("PUT", hs.URL+"/api/paste/"+pr.ID, strings.NewReader(f))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Authorization", "Bearer "+tok.Value)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("PUT body %q status %d", body, resp.StatusCode)
+			}
+			var out map[string]any
+			json.NewDecoder(resp.Body).Decode(&out)
+			return out
+		}
+		putBody("v2")
+		putBody("v3")
+		putBody("v4")
+		putBody("v5") // archives rev 1..4, prunes 1 & 2, leaves 3 & 4
+
+		dreq, _ := http.NewRequest("GET", hs.URL+"/p/"+pr.ID+"?rev=3&diff=1", nil)
+		dreq.Header.Set("Authorization", "Bearer "+tok.Value)
+		dresp, err := http.DefaultClient.Do(dreq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dresp.Body.Close()
+		if dresp.StatusCode != http.StatusOK {
+			t.Fatalf("diff on oldest retained rev=3 got %d, want 200", dresp.StatusCode)
+		}
+
+		noop := putBody("v5")
+		if noop["changed"] != false {
+			t.Errorf("expected changed=false, got %v", noop)
+		}
+		if int(noop["rev"].(float64)) != 5 {
+			t.Errorf("no-op rev = %v, want 5 (MAX(rev)+1)", noop["rev"])
+		}
+	})
+
+	t.Run("archived revision download auth and empty legacy paste", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "legacy.db")
+		hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), 4)
+		cfg := &config.Config{
+			ListenAddr:   ":0",
+			DatabasePath: dbPath,
+			UploadsDir:   filepath.Join(dir, "uploads"),
+			MaxFileSize:  1024 * 1024,
+			SecretKey:    "test-secret-key-32-bytes-minimum!",
+			Users: []config.User{
+				{Username: "alice", PasswordHash: string(hash), IsAdmin: true},
+				{Username: "bob", PasswordHash: string(hash), IsAdmin: false},
+			},
+		}
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer database.Close()
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		for _, u := range cfg.Users {
+			if err := us.Upsert(u.Username, u.PasswordHash, u.IsAdmin); err != nil {
+				t.Fatal(err)
+			}
+		}
+		aliceTok, _ := ts.Create("alice", store.TokenKindAPI, "a", nil)
+		bobTok, _ := ts.Create("bob", store.TokenKindAPI, "b", nil)
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		defer hs.Close()
+
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		mw.WriteField("body", "rev1 content")
+		mw.WriteField("public", "true")
+		mw.Close()
+		creq, _ := http.NewRequest("POST", hs.URL+"/api/paste", &buf)
+		creq.Header.Set("Content-Type", mw.FormDataContentType())
+		creq.Header.Set("Authorization", "Bearer "+aliceTok.Value)
+		cresp, err := http.DefaultClient.Do(creq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pr pasteResp
+		json.NewDecoder(cresp.Body).Decode(&pr)
+		cresp.Body.Close()
+
+		f := url.Values{"body": {"rev2 content"}}.Encode()
+		ureq, _ := http.NewRequest("PUT", hs.URL+"/api/paste/"+pr.ID, strings.NewReader(f))
+		ureq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ureq.Header.Set("Authorization", "Bearer "+aliceTok.Value)
+		uresp, _ := http.DefaultClient.Do(ureq)
+		uresp.Body.Close()
+
+		// Owner gets 200 attachment.
+		dlOwner, _ := http.NewRequest("GET", hs.URL+"/p/"+pr.ID+"/download?rev=1", nil)
+		dlOwner.Header.Set("Authorization", "Bearer "+aliceTok.Value)
+		ro, _ := http.DefaultClient.Do(dlOwner)
+		ownerBody := readBody(ro)
+		ro.Body.Close()
+		if ro.StatusCode != http.StatusOK || !strings.Contains(ro.Header.Get("Content-Disposition"), "attachment") || ownerBody != "rev1 content" {
+			t.Fatalf("owner download?rev=1 status=%d cd=%q body=%q", ro.StatusCode, ro.Header.Get("Content-Disposition"), ownerBody)
+		}
+
+		// Bob gets 403.
+		dlBob, _ := http.NewRequest("GET", hs.URL+"/p/"+pr.ID+"/download?rev=1", nil)
+		dlBob.Header.Set("Authorization", "Bearer "+bobTok.Value)
+		rb, _ := http.DefaultClient.Do(dlBob)
+		rb.Body.Close()
+		if rb.StatusCode != http.StatusForbidden {
+			t.Fatalf("bob download?rev=1 status=%d, want 403", rb.StatusCode)
+		}
+
+		// Empty legacy body-column paste returns 200 on /raw and /download.
+		_, err = database.Exec(
+			`INSERT INTO pastes (id, owner, title, body, filename, content_type, file_path, file_size, public, created_at)
+			 VALUES (?, 'alice', 'empty', '', 'empty.txt', 'text/plain; charset=utf-8', NULL, 0, 1, ?)`,
+			"empty001", time.Now().UTC().Format(time.RFC3339),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, suffix := range []string{"/raw", "/download"} {
+			er, err := http.Get(hs.URL + "/p/empty001" + suffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eb := readBody(er)
+			er.Body.Close()
+			if er.StatusCode != http.StatusOK || eb != "" {
+				t.Fatalf("empty legacy %s got status=%d body=%q", suffix, er.StatusCode, eb)
+			}
+		}
+	})
+
+	t.Run("markdown # md-body heading ID avoids collision", func(t *testing.T) {
+		h := newHarness(t)
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "collide.md",
+			body:     "# md-body\n\nhello\n",
+			public:   true,
+		})
+		r := h.get(nil, "/p/"+pr.ID)
+		body := readBody(r)
+		r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+		if !strings.Contains(body, `id="md-body-heading"`) {
+			t.Errorf("missing id=\"md-body-heading\" for # md-body")
+		}
+		if cnt := strings.Count(body, `id="md-body"`); cnt != 1 {
+			t.Errorf("expected exactly 1 id=\"md-body\" (the article), got %d", cnt)
+		}
+	})
+
+	t.Run("CSP script-src uses per-request nonces without unsafe-inline", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		_, txtPr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "plain", public: true})
+		_, mdPr := h.createPasteAPI(h.aliceToken, pasteOpts{filename: "doc.md", body: "# hi", public: true})
+
+		scriptTagRe := regexp.MustCompile(`(?i)<script\b[^>]*>`)
+		nonceRe := regexp.MustCompile(`'nonce-([^']+)'`)
+
+		for _, tc := range []struct {
+			client *http.Client
+			path   string
+		}{
+			{nil, "/admin/login"},
+			{aliceSession, "/admin"},
+			{aliceSession, "/p/" + txtPr.ID},
+			{aliceSession, "/p/" + mdPr.ID},
+			{aliceSession, "/admin/tokens"},
+			{aliceSession, "/admin/users"},
+			{nil, "/inbox/" + h.inboxToken},
+		} {
+			r := h.get(tc.client, tc.path)
+			html := readBody(r)
+			r.Body.Close()
+			h.assertStatus(r, http.StatusOK)
+			csp := r.Header.Get("Content-Security-Policy")
+			var scriptSrc string
+			for _, part := range strings.Split(csp, ";") {
+				part = strings.TrimSpace(part)
+				if strings.HasPrefix(part, "script-src ") {
+					scriptSrc = part
+					break
+				}
+			}
+			if scriptSrc == "" {
+				t.Fatalf("%s: missing script-src in CSP %q", tc.path, csp)
+			}
+			if strings.Contains(scriptSrc, "'unsafe-inline'") {
+				t.Errorf("%s: script-src contains 'unsafe-inline': %q", tc.path, scriptSrc)
+			}
+			nm := nonceRe.FindStringSubmatch(scriptSrc)
+			if nm == nil {
+				t.Fatalf("%s: script-src missing nonce: %q", tc.path, scriptSrc)
+			}
+			wantAttr := `nonce="` + nm[1] + `"`
+			for _, tag := range scriptTagRe.FindAllString(html, -1) {
+				if !strings.Contains(tag, wantAttr) {
+					t.Errorf("%s: script tag missing %s: %s", tc.path, wantAttr, tag)
+				}
+			}
+		}
+	})
+
+	t.Run("pbin-cli config isolation, extract_instance, and permanent VERIFY_X509_STRICT", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		cliPath, err := filepath.Abs("../pbin-cli")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rcPath := filepath.Join(t.TempDir(), "rc")
+		rcContent := "[default]\nPBIN_URL=https://default.example\nPBIN_TOKEN=rc-secret\n\n[work]\nPBIN_URL=https://work.example\nPBIN_TOKEN=work-secret\n"
+		if err := os.WriteFile(rcPath, []byte(rcContent), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pyCheck := fmt.Sprintf(`
+import importlib.util, importlib.machinery, os, ssl
+loader = importlib.machinery.SourceFileLoader("pbin_cli", %q)
+spec = importlib.util.spec_from_loader("pbin_cli", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+os.environ["PBIN_RC"] = %q
+# Env PBIN_URL alone must NOT mix with config-file PBIN_TOKEN.
+os.environ["PBIN_URL"] = "https://override.example"
+os.environ.pop("PBIN_TOKEN", None)
+os.environ.pop("PBIN_INBOX_TOKEN", None)
+url, tok, itok = mod.load_config(None)
+assert (url, tok, itok) == ("https://override.example", "", ""), (url, tok, itok)
+
+# Explicit named instance reads strictly from that section, ignoring ambient env vars.
+os.environ["PBIN_TOKEN"] = "ambient-token"
+url, tok, itok = mod.load_config("work")
+assert (url, tok, itok) == ("https://work.example", "work-secret", ""), (url, tok, itok)
+
+# extract_instance respects value-taking flags and "--".
+assert mod.extract_instance(["-t", "-i", "file.txt"]) == (None, ["-t", "-i", "file.txt"])
+assert mod.extract_instance(["--", "-i", "work"]) == (None, ["--", "-i", "work"])
+assert mod.extract_instance(["-i", "work", "-t", "hello"]) == ("work", ["-t", "hello"])
+
+# VERIFY_X509_STRICT stays cleared (explicit, non-negotiable, permanent feature).
+assert any(not (h._context.verify_flags & ssl.VERIFY_X509_STRICT) for h in mod._OPENER.handlers if hasattr(h, "_context"))
+`, cliPath, rcPath)
+		cmd := exec.Command("python3", "-c", pyCheck)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("pbin-cli Round 3 check failed: %v\n%s", err, string(out))
+		}
+	})
+}
+
