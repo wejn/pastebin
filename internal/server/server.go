@@ -30,9 +30,9 @@ import (
 	"unicode"
 
 	"github.com/skip2/go-qrcode"
-	"github.com/yourname/pbin/internal/auth"
-	"github.com/yourname/pbin/internal/config"
-	"github.com/yourname/pbin/internal/store"
+	"github.com/wejn/pastebin/internal/auth"
+	"github.com/wejn/pastebin/internal/config"
+	"github.com/wejn/pastebin/internal/store"
 	"golang.org/x/crypto/bcrypt"
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"

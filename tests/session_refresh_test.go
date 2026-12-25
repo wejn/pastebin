@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/pbin/internal/auth"
+	"github.com/wejn/pastebin/internal/auth"
 )
 
 func findCookie(resp *http.Response, name string) *http.Cookie {

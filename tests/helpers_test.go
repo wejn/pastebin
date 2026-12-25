@@ -18,10 +18,10 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/yourname/pbin/internal/config"
-	"github.com/yourname/pbin/internal/db"
-	"github.com/yourname/pbin/internal/server"
-	"github.com/yourname/pbin/internal/store"
+	"github.com/wejn/pastebin/internal/config"
+	"github.com/wejn/pastebin/internal/db"
+	"github.com/wejn/pastebin/internal/server"
+	"github.com/wejn/pastebin/internal/store"
 )
 
 // ----------------------------------------------------------------------------

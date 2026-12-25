@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourname/pbin/internal/config"
+	"github.com/wejn/pastebin/internal/config"
 )
 
 const (

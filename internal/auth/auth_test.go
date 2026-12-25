@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/pbin/internal/config"
+	"github.com/wejn/pastebin/internal/config"
 )
 
 func TestSessionRefreshAndDedup(t *testing.T) {

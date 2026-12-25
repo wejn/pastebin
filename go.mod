@@ -1,4 +1,4 @@
-module github.com/yourname/pbin
+module github.com/wejn/pastebin
 
 go 1.26.0
 

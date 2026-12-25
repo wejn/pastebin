@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/pbin/internal/store"
+	"github.com/wejn/pastebin/internal/store"
 )
 
 // ----------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/yourname/pbin/internal/config"
+	"github.com/wejn/pastebin/internal/config"
 )
 
 type UserStore struct {

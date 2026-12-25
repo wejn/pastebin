@@ -15,8 +15,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/yourname/pbin/internal/config"
-	"github.com/yourname/pbin/internal/store"
+	"github.com/wejn/pastebin/internal/config"
+	"github.com/wejn/pastebin/internal/store"
 )
 
 // In-browser image annotation support.

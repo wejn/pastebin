@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/pbin/internal/auth"
-	"github.com/yourname/pbin/internal/config"
-	"github.com/yourname/pbin/internal/db"
-	"github.com/yourname/pbin/internal/server"
-	"github.com/yourname/pbin/internal/store"
+	"github.com/wejn/pastebin/internal/auth"
+	"github.com/wejn/pastebin/internal/config"
+	"github.com/wejn/pastebin/internal/db"
+	"github.com/wejn/pastebin/internal/server"
+	"github.com/wejn/pastebin/internal/store"
 )
 
 type syncWriter struct {
