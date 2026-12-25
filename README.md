@@ -4,7 +4,7 @@ Self-hosted pastebin. Text and files. Multi-user. Go + SQLite, single binary.
 
 ## Overview
 
-pbin stores everything on disk — text pastes become `.txt` files, binary input becomes `.bin` files, other uploads keep their original extension. Files are bucketed by owner then by the first two characters of the paste ID (`uploads/{username}/ab/abXXXXXX.ext`), keeping any single directory manageable at scale. The SQLite database holds only metadata.
+pbin stores current paste content on disk — text pastes become `.txt` files, binary input becomes `.bin` files, other uploads keep their original extension. Files are bucketed by owner then by the first two characters of the paste ID (`uploads/{username}/ab/abXXXXXX.ext`), keeping any single directory manageable at scale. The SQLite database holds metadata, archived text revision bodies, and archived image revision file paths.
 
 Pastes are private by default. Visibility is per-paste and can be toggled by the owner or an admin. Pastes can also be shared with specific users (read access without making them public).
 
@@ -26,8 +26,8 @@ internal/
 **No framework.** Routes are registered directly on `http.ServeMux` (Go 1.22 pattern syntax). Templates are `html/template` embedded in the binary at compile time.
 
 **Auth model:**
-- Browser sessions: HMAC-signed cookie, configurable sliding TTL via `session_ttl_days` (default 7 days; refreshed periodically on authenticated requests)
-- API access: bearer tokens stored in the `tokens` table (`kind = api`)
+- Browser sessions: HMAC-signed cookie, configurable sliding TTL via `session_ttl_days` (default 7 days; refreshed periodically on authenticated requests) capped by `session_max_age_days` (default 30 days), with server-side revocation on logout
+- API access: bearer tokens stored hashed (SHA-256) in the `tokens` table (`kind = api`) and displayed once on creation
 - Inbox uploads: bearer tokens with `kind = inbox` (write-only, no read access)
 - All token auth goes through the DB; config-file tokens are seeded at startup via `INSERT OR IGNORE` and can be managed (revoked, extended) from the UI
 
@@ -61,6 +61,10 @@ database_path: "/data/pbin.db"
 uploads_dir: "/data/uploads"
 max_file_size: 26214400                 # bytes, default 25 MB
 session_ttl_days: 7                     # sliding session TTL in days, default 7
+session_max_age_days: 30                # absolute max session lifetime in days, default 30
+inbox_max_per_minute: 30                # max uploads per IP per minute to /inbox, default 30
+max_revisions: 50                       # max archived revisions kept per paste, default 50
+trusted_proxies: []                     # CIDRs/IPs allowed to set X-Real-IP / X-Forwarded-Proto (loopback always trusted)
 secret_key: "..."                       # min 32 chars, keep secret
 
 users:
@@ -81,11 +85,15 @@ Config-file `token` and `inbox_token` are convenience seeds — inserted into th
 |---|---|---|
 | `listen_addr` | `:8080` | |
 | `database_path` | `/data/pbin.db` | |
-| `uploads_dir` | `/data/uploads` | created on startup |
+| `uploads_dir` | `/data/uploads` | created on startup (`0700`) |
 | `max_file_size` | 26214400 | 25 MB |
 | `session_ttl_days` | 7 | sliding session cookie lifetime in days |
-| `base_url` | derived from request | set when behind a reverse proxy |
-| `secret_key` | — | required |
+| `session_max_age_days` | 30 | absolute maximum session lifetime in days |
+| `inbox_max_per_minute` | 30 | rate limit per IP for unauthenticated `/inbox` uploads |
+| `max_revisions` | 50 | maximum archived revisions retained per paste |
+| `trusted_proxies` | `[]` | CIDRs/IPs trusted for proxy headers (add Docker bridge subnet if proxying from host nginx) |
+| `base_url` | derived from request | recommended in production |
+| `secret_key` | — | required, min 32 chars |
 
 ## API
 
@@ -122,13 +130,17 @@ Response: `{"ok": true, "id": "abc12345", "changed": true, "rev": 2, "url": "...
 
 List archived revisions for a paste (owner or admin only).
 
+### DELETE /api/paste/:id/revisions
+
+Permanently delete all archived revisions (and any archived image files on disk) for a paste while keeping the current version intact (owner or admin only). Useful after redacting an image.
+
 ### GET /api/paste/:id/revisions/:rev
 
 Fetch a specific archived revision including its body (owner or admin only).
 
 ### PUT /api/paste/:id/image
 
-Replace an image paste's content with an edited image (owner or admin only); used by the in-browser annotator. `multipart/form-data` with a single `file` field containing a PNG, JPEG, or WebP (validated by decoding). The previous file is moved to an archive path next to the original (`{id}.rev-XXXX.ext`) and recorded as a file-backed revision. If the format changes (e.g. a GIF edited and saved as PNG) the filename extension follows.
+Replace an image paste's content with an edited image (owner or admin only); used by the in-browser annotator. `multipart/form-data` with a single `file` field containing a PNG, JPEG, or WebP (validated by decoding). The previous file is kept as an archive path next to the new file and recorded as a file-backed revision. If the format changes (e.g. a GIF edited and saved as PNG) the filename extension follows.
 
 ```json
 {"ok": true, "id": "aB3xYz12", "changed": true, "rev": 2, "url": "https://paste.example.com/p/aB3xYz12"}
@@ -180,6 +192,7 @@ PBIN_URL=https://paste.example.com
 PBIN_TOKEN=your-api-token
 PBIN_INBOX_TOKEN=your-inbox-token   # optional
 EOF
+chmod 600 ~/.config/pbin/rc
 # or use env vars: PBIN_URL, PBIN_TOKEN, PBIN_INBOX_TOKEN, PBIN_RC (custom rc path)
 
 # Upload
@@ -232,7 +245,7 @@ The annotator (`static/imgedit.js`) is plain canvas, no dependencies. Edits are 
 
 Shortcuts: `V` select/move, `C` crop, `R` rectangle, `O` ellipse (`Shift` = circle/square), `A` arrow, `T` text (double-click a text with select to edit), `X` redact, `Del` delete selected, `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo, `Ctrl+S` save, `Esc` deselect/close.
 
-> **Redaction and history:** the unredacted original stays in revision history (owner/admin only — never served to public/shared viewers). Delete the paste and re-upload if the original must be gone entirely.
+> **Redaction and history:** the unredacted original stays in revision history (owner/admin only — never served to public/shared viewers). Use the **purge history** button (or `DELETE /api/paste/:id/revisions`) after saving to permanently remove archived revisions while keeping the redacted version, or delete the paste and re-upload.
 
 ## Security
 
@@ -241,7 +254,9 @@ All `/p/:id/raw` responses include:
 - `Content-Security-Policy: sandbox; default-src 'none'; img-src data:` — document is isolated from the main origin; scripts cannot execute; no outbound network requests (prevents IP leakage via remote images); inline data-URI images are allowed
 - `X-Content-Type-Options: nosniff` — browser cannot promote content type via sniffing
 
-Rendered Markdown on `/p/:id` is converted server-side with `goldmark` (raw HTML disabled) and sanitized with a strict `bluemonday` policy that strips `<img>`, `<script>`, `<style>`, `<iframe>`, and non-`http`/`https`/`mailto` link schemes, paired with `Content-Security-Policy: img-src 'self' data:` so remote images cannot leak viewer IPs.
+Rendered Markdown on `/p/:id` is converted server-side with `goldmark` (raw HTML disabled) and sanitized with a strict `bluemonday` policy that strips `<img>`, `<script>`, `<style>`, `<iframe>`, and non-`http`/`https`/`mailto` link schemes, paired with a strict `Content-Security-Policy` restricting `img-src 'self' data:` so remote images cannot leak viewer IPs.
+
+API tokens are stored hashed (SHA-256) in SQLite and displayed only once upon creation; inbox tokens remain visible in `/admin/tokens` so their upload URL can be copied.
 
 Disposition and content-type normalisation on `/raw`:
 - `text/*`, `image/*`, PDF, JSON, XML → served with original type, `inline`
@@ -264,7 +279,7 @@ The CSP sandbox means even `text/html` and `image/svg+xml` pastes render inertly
 - Inbox URLs shown blurred (reveal on hover)
 - Responsive: table layout on desktop, card layout on mobile with inline actions
 
-**Pagination:** The paste list uses paginated navigation: **← prev · Page [N ▼] / total · next →**. The page dropdown allows direct jump to any page. Click **load all** 
+**Pagination:** The paste list uses paginated navigation: **← prev · Page [N ▼] / total · next →**. The page dropdown allows direct jump to any page. Click **load all** to load up to 500 pastes at once for bulk operations.
 
 **Bulk operations (desktop):** click "load all" to load up to 500 pastes (capped with a warning if exceeded). Select rows with checkboxes, then use the sticky toolbar to:
 - Delete selected
@@ -276,11 +291,11 @@ The toolbar shows live progress (`x/y`) and stays visible while scrolling.
 
 `/admin/tokens` — create and revoke tokens.
 
-- `api` tokens: full read/write API access
+- `api` tokens: full read/write API access (hashed in DB, shown once on creation)
 - `inbox` tokens: write-only, for `/inbox/:token`
 - Optional label and expiry date per token
 - Click a token value to copy to clipboard
-- Admins see all users' tokens
+- Admins see all users' tokens (API tokens remain masked by prefix)
 
 `/admin/paste/:id/share` — manage per-paste read access grants.
 
@@ -290,10 +305,9 @@ The toolbar shows live progress (`x/y`) and stays visible while scrolling.
 
 ## Background reaper
 
-A goroutine ticks every hour and calls `store.PurgeExpired()`, which:
-1. Collects file paths for all expired pastes
-2. Deletes the DB rows
-3. Removes files from disk
+A goroutine runs on startup and then every hour, calling:
+1. `store.PurgeExpired()` — inside a transaction, collects IDs and file paths of expired pastes and their archived revisions, deletes those rows, commits, and removes the files from disk
+2. `users.PurgeRevokedSessions()` — cleans up expired logout revocation entries
 
 Logged at info level when anything is purged.
 
@@ -307,6 +321,15 @@ server {
     server_name paste.example.com;
     client_max_body_size 50M;
 
+    # Prevent inbox tokens from being written to nginx access logs in plaintext.
+    location ^~ /inbox/ {
+        access_log off;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $http_host;
@@ -315,6 +338,8 @@ server {
     }
 }
 ```
+
+When running pbin in Docker behind a host reverse proxy, traffic reaches the container from the Docker bridge gateway rather than `127.0.0.1`. Add your bridge subnet to `trusted_proxies` in `config.yaml` (for example `["172.17.0.0/16"]`) so `X-Real-IP` and `X-Forwarded-Proto` are honored.
 
 ---
 
@@ -333,15 +358,17 @@ The suite covers: auth, paste creation and access control, raw/download/QR endpo
 ## Database schema
 
 ```sql
-pastes          -- id, owner, title, body (legacy), filename, content_type,
-                --   file_path, file_size, public, expires_at, created_at,
-                --   updated_at, updated_by, source_token_id
-paste_shares    -- paste_id → pastes(id) ON DELETE CASCADE, username
-paste_revisions -- id, paste_id → pastes(id) ON DELETE CASCADE, rev, title,
-                --   filename, content_type, body, edited_by, created_at,
-                --   file_path, file_size (set for archived image revisions)
-tokens          -- id, owner, token, kind (api|inbox), label, expires_at, created_at
-users           -- username, password_hash, admin, created_at
+pastes           -- id, owner, title, body (legacy), filename, content_type,
+                 --   file_path, file_size, public, expires_at, created_at,
+                 --   updated_at, updated_by, source_token_id
+paste_shares     -- paste_id → pastes(id) ON DELETE CASCADE, username
+paste_revisions  -- id, paste_id → pastes(id) ON DELETE CASCADE, rev, title,
+                 --   filename, content_type, body, body_size, edited_by, created_at,
+                 --   file_path, file_size (set for archived image revisions)
+tokens           -- id, owner, token (SHA-256 for api), token_prefix, kind (api|inbox),
+                 --   label, expires_at, revoked_at, created_at
+users            -- username, password_hash, admin, disabled, created_at
+revoked_sessions -- jti, expires_at
 ```
 
-Migration runs automatically on startup via `CREATE TABLE IF NOT EXISTS`. No separate migration tool.
+Migration runs automatically on startup via `CREATE TABLE IF NOT EXISTS` and additive `ALTER TABLE` statements. No separate migration tool.
