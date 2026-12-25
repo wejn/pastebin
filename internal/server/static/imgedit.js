@@ -29,7 +29,7 @@
   };
   const svg = (inner) => '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
 
-  let panel, stage, canvas, ctx, statusEl, saveBtn, textInput = null;
+  let panel, stage, canvas, ctx, statusEl, warnEl, saveBtn, textInput = null;
   let img = null, W = 0, H = 0, pasteId = '', srcCT = '';
   let st = { objs: [], crop: null };       // editable document state
   let hist = [], hIdx = -1;                // undo stack of JSON snapshots
@@ -86,11 +86,18 @@
     const cb = btn(sg, 'cancel', 'discard changes', close);
     cb.className = 'edit-cancel-btn';
 
+    warnEl = document.createElement('div');
+    warnEl.className = 'edit-status';
+    warnEl.style.display = 'none';
+    warnEl.style.color = '#f5a623';
+    warnEl.textContent = 'Note: the unredacted original remains in owner/admin revision history — use "purge history" after saving (or delete and re-upload) to remove it permanently.';
+
     stage = document.createElement('div');
     stage.className = 'ie-stage';
     canvas = document.createElement('canvas');
     stage.appendChild(canvas);
     panel.appendChild(bar);
+    panel.appendChild(warnEl);
     panel.appendChild(stage);
     ctx = canvas.getContext('2d');
 
@@ -101,6 +108,12 @@
     canvas.addEventListener('dblclick', onDbl);
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', () => isOpen() && render());
+  }
+
+  function updateRedactWarning() {
+    if (!warnEl) return;
+    const show = tool === 'redact' || st.objs.some((o) => o.t === 'redact');
+    warnEl.style.display = show ? 'block' : 'none';
   }
 
   function group(parent) { const g = document.createElement('div'); g.className = 'ie-group'; parent.appendChild(g); return g; }
@@ -149,6 +162,7 @@
     if (t !== 'select') sel = -1;
     panel.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
     canvas.style.cursor = t === 'select' ? 'default' : t === 'text' ? 'text' : 'crosshair';
+    updateRedactWarning();
     render();
   }
 
@@ -159,11 +173,12 @@
     hist.push(JSON.stringify(st));
     hIdx = hist.length - 1;
     if (!initial) changes();
+    updateRedactWarning();
     render();
   }
   function changes() { status(hIdx ? hIdx + ' change' + (hIdx === 1 ? '' : 's') : 'no changes'); }
-  function undo() { if (hIdx > 0) { hIdx--; st = JSON.parse(hist[hIdx]); sel = -1; changes(); render(); } }
-  function redo() { if (hIdx < hist.length - 1) { hIdx++; st = JSON.parse(hist[hIdx]); sel = -1; changes(); render(); } }
+  function undo() { closeText(false); if (hIdx > 0) { hIdx--; st = JSON.parse(hist[hIdx]); sel = -1; changes(); updateRedactWarning(); render(); } }
+  function redo() { closeText(false); if (hIdx < hist.length - 1) { hIdx++; st = JSON.parse(hist[hIdx]); sel = -1; changes(); updateRedactWarning(); render(); } }
   function delSel() { if (sel >= 0) { st.objs.splice(sel, 1); sel = -1; commit(); } }
 
   // ---- geometry ------------------------------------------------------------

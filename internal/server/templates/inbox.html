@@ -91,24 +91,31 @@ async function doUpload(fileOverride) {
     fd.append('body', text);
   }
 
-  const r = await fetch('/inbox/' + TOKEN, {method:'POST', body:fd});
-  const data = await r.json();
-  btn.disabled = false;
-  if (r.ok) {
-    status.className = 'status ok';
-    const a = document.createElement('a');
-    a.href = data.url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.textContent = data.url;
-    status.replaceChildren(document.createTextNode('✓ sent — '), a);
-    document.getElementById('body').value = '';
-    document.getElementById('file').value = '';
-    document.getElementById('title').value = '';
-    document.getElementById('filename').value = '';
-  } else {
+  try {
+    const r = await fetch('/inbox/' + TOKEN, {method:'POST', body:fd});
+    let data = {};
+    try { data = await r.json(); } catch (_) {}
+    if (r.ok) {
+      status.className = 'status ok';
+      const a = document.createElement('a');
+      a.href = data.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = data.url;
+      status.replaceChildren(document.createTextNode('✓ sent — '), a);
+      document.getElementById('body').value = '';
+      document.getElementById('file').value = '';
+      document.getElementById('title').value = '';
+      document.getElementById('filename').value = '';
+    } else {
+      status.className = 'status err';
+      status.textContent = 'error: ' + (data.error || r.status);
+    }
+  } catch (e) {
     status.className = 'status err';
-    status.textContent = 'error: ' + (data.error || r.status);
+    status.textContent = 'error: ' + e.message;
+  } finally {
+    btn.disabled = false;
   }
 }
 

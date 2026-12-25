@@ -455,8 +455,14 @@ async function doUpload(file, textOverride) {
     if (filename) fd.append('filename', filename);
     fd.append('body', text);
   }
-  const r = await fetch('/api/paste', {method:'POST', body:fd});
-  const data = await r.json();
+  let r, data = {};
+  try {
+    r = await fetch('/api/paste', {method:'POST', body:fd});
+    try { data = await r.json(); } catch (_) {}
+  } catch (e) {
+    status.textContent = 'error: ' + e.message;
+    return;
+  }
   if (r.ok) {
     const a = document.createElement('a');
     a.href = data.url;
@@ -519,8 +525,10 @@ async function toggle(id, pub, isCard) {
     const cbtn = document.getElementById("ctoggle-"+id);
     if (cbtn) { cbtn.innerHTML=pub?_EYE_ON:_EYE_OFF; cbtn.className=pub?"toggle public":"toggle"; cbtn.setAttribute("onclick","toggle('"+id+"',"+!pub+",true)"); cbtn.title=pub?"make private":"make public"; }
     // keep data-public in sync for bulk ops
-    const row = document.querySelector('tr[data-id="'+id+'"]');
+    const row = document.getElementById("row-"+id);
     if (row) row.dataset.public = pub ? "true" : "false";
+    const card = document.getElementById("card-"+id);
+    if (card) card.dataset.public = pub ? "true" : "false";
   }
 }
 
@@ -692,20 +700,22 @@ async function bulkDownload() {
   if (!rows.length) return;
   setProgress('fetching files…');
 
-  const files = {};
+  const files = Object.create(null);
   let done = 0, fail = 0;
-  const usedNames = {};
+  const usedNames = new Set();
 
   // fetch all in parallel
   await Promise.all(rows.map(async row => {
     const id = row.dataset.id;
-    let name = (row.dataset.filename || id).replace(/[\/\\]/g, '_').replace(/^\.+/, '') || id;
-    // ensure unique filenames in zip
-    if (usedNames[name] !== undefined) {
-      usedNames[name]++;
-      const dot = name.lastIndexOf('.');
-      name = dot > 0 ? name.slice(0,dot)+'-'+usedNames[name]+name.slice(dot) : name+'-'+usedNames[name];
-    } else { usedNames[name] = 0; }
+    const base = (row.dataset.filename || id).replace(/[\/\\]/g, '_').replace(/^\.+/, '') || id;
+    let name = base;
+    let suffix = 1;
+    const dot = base.lastIndexOf('.');
+    while (usedNames.has(name)) {
+      name = dot > 0 ? base.slice(0, dot) + '-' + suffix + base.slice(dot) : base + '-' + suffix;
+      suffix++;
+    }
+    usedNames.add(name);
 
     try {
       const r = await fetch('/p/'+id+'/raw');
