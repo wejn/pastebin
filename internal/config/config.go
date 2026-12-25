@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
@@ -17,18 +18,27 @@ type User struct {
 }
 
 type Config struct {
-	ListenAddr   string `yaml:"listen_addr"`
-	BaseURL      string `yaml:"base_url"`
-	DatabasePath string `yaml:"database_path"`
-	UploadsDir   string `yaml:"uploads_dir"`
-	MaxFileSize  int64  `yaml:"max_file_size"`
-	SecretKey    string `yaml:"secret_key"`
-	Users        []User `yaml:"users"`
+	ListenAddr     string `yaml:"listen_addr"`
+	BaseURL        string `yaml:"base_url"`
+	DatabasePath   string `yaml:"database_path"`
+	UploadsDir     string `yaml:"uploads_dir"`
+	MaxFileSize    int64  `yaml:"max_file_size"`
+	SessionTTLDays int    `yaml:"session_ttl_days"`
+	SecretKey      string `yaml:"secret_key"`
+	Users          []User `yaml:"users"`
 
 	// derived
 	UsersByName   map[string]*User
 	UsersByToken  map[string]*User
 	InboxByToken  map[string]*User
+}
+
+// SessionTTL returns the configured sliding session duration, defaulting to 7 days.
+func (c *Config) SessionTTL() time.Duration {
+	if c.SessionTTLDays > 0 {
+		return time.Duration(c.SessionTTLDays) * 24 * time.Hour
+	}
+	return 7 * 24 * time.Hour
 }
 
 func Load(path string) (*Config, error) {
@@ -54,6 +64,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.MaxFileSize == 0 {
 		cfg.MaxFileSize = 25 * 1024 * 1024
+	}
+	if cfg.SessionTTLDays <= 0 {
+		cfg.SessionTTLDays = 7
 	}
 	if cfg.SecretKey == "" {
 		return nil, fmt.Errorf("secret_key is required")

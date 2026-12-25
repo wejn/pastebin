@@ -1,0 +1,179 @@
+package auth
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yourname/pbin/internal/config"
+)
+
+func TestSessionRefreshAndDedup(t *testing.T) {
+	origNow := Now
+	t.Cleanup(func() { Now = origNow })
+
+	const secret = "test-secret-key-for-auth-unit-tests"
+	user := &config.User{Username: "alice"}
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	Now = func() time.Time { return base }
+
+	t.Run("SetSession and GetSession respect custom TTL and expiry", func(t *testing.T) {
+		ttl := 2 * 24 * time.Hour
+		rec := httptest.NewRecorder()
+		SetSession(rec, user, secret, ttl)
+
+		cookies := rec.Result().Cookies()
+		if len(cookies) != 1 || cookies[0].Name != CookieName {
+			t.Fatalf("expected 1 %s cookie, got %+v", CookieName, cookies)
+		}
+		if cookies[0].MaxAge != int(ttl.Seconds()) {
+			t.Errorf("MaxAge = %d, want %d", cookies[0].MaxAge, int(ttl.Seconds()))
+		}
+
+		req := httptest.NewRequest("GET", "/", nil)
+		req.AddCookie(cookies[0])
+		sess := GetSession(req, secret)
+		if sess == nil || sess.Username != "alice" {
+			t.Fatalf("expected valid session for alice, got %+v", sess)
+		}
+		if sess.Exp != base.Add(ttl).Unix() {
+			t.Errorf("Exp = %d, want %d", sess.Exp, base.Add(ttl).Unix())
+		}
+
+		// Right at expiry is still valid (Now().Unix() > s.Exp)
+		Now = func() time.Time { return base.Add(ttl) }
+		if GetSession(req, secret) == nil {
+			t.Errorf("expected session valid at exact expiry second")
+		}
+		// 1 second past expiry is invalid
+		Now = func() time.Time { return base.Add(ttl + time.Second) }
+		if GetSession(req, secret) != nil {
+			t.Errorf("expected expired session after TTL")
+		}
+		Now = func() time.Time { return base }
+	})
+
+	t.Run("RefreshInterval caps at MaxRefreshInterval", func(t *testing.T) {
+		cases := []struct {
+			ttl  time.Duration
+			want time.Duration
+		}{
+			{0, MaxRefreshInterval}, // DefaultSessionTTL = 7d, 7d/4 = 42h -> capped at 12h
+			{7 * 24 * time.Hour, MaxRefreshInterval},
+			{2 * 24 * time.Hour, 12 * time.Hour},
+			{24 * time.Hour, 6 * time.Hour},
+			{4 * time.Hour, 1 * time.Hour},
+		}
+		for _, tc := range cases {
+			if got := RefreshInterval(tc.ttl); got != tc.want {
+				t.Errorf("RefreshInterval(%v) = %v, want %v", tc.ttl, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("ShouldRefresh boundary conditions", func(t *testing.T) {
+		if ShouldRefresh(nil, DefaultSessionTTL) {
+			t.Errorf("nil session should not refresh")
+		}
+
+		ttl := 7 * 24 * time.Hour
+		s := &Session{Username: "alice", Exp: base.Add(ttl).Unix()}
+
+		// Just issued
+		Now = func() time.Time { return base }
+		if ShouldRefresh(s, ttl) {
+			t.Errorf("freshly issued session should not refresh")
+		}
+		// 1s before interval
+		Now = func() time.Time { return base.Add(MaxRefreshInterval - time.Second) }
+		if ShouldRefresh(s, ttl) {
+			t.Errorf("session before refresh interval should not refresh")
+		}
+		// Exactly at interval
+		Now = func() time.Time { return base.Add(MaxRefreshInterval) }
+		if !ShouldRefresh(s, ttl) {
+			t.Errorf("session at refresh interval should refresh")
+		}
+		// Near expiry
+		Now = func() time.Time { return base.Add(ttl - time.Second) }
+		if !ShouldRefresh(s, ttl) {
+			t.Errorf("session near expiry should refresh")
+		}
+		// Expired
+		Now = func() time.Time { return base.Add(ttl) }
+		if ShouldRefresh(s, ttl) {
+			t.Errorf("expired session should not refresh")
+		}
+
+		// Short custom TTL (1 day -> 6h interval)
+		shortTTL := 24 * time.Hour
+		shortSess := &Session{Username: "alice", Exp: base.Add(shortTTL).Unix()}
+		Now = func() time.Time { return base.Add(6*time.Hour - time.Second) }
+		if ShouldRefresh(shortSess, shortTTL) {
+			t.Errorf("short TTL session before 6h should not refresh")
+		}
+		Now = func() time.Time { return base.Add(6 * time.Hour) }
+		if !ShouldRefresh(shortSess, shortTTL) {
+			t.Errorf("short TTL session at 6h should refresh")
+		}
+		Now = func() time.Time { return base }
+	})
+
+	t.Run("RefreshSession and replaceSessionCookie deduplicate _pbin cookie", func(t *testing.T) {
+		ttl := 7 * 24 * time.Hour
+		rec := httptest.NewRecorder()
+		SetSession(rec, user, secret, ttl)
+		origCookie := rec.Result().Cookies()[0]
+
+		req := httptest.NewRequest("GET", "/", nil)
+		req.AddCookie(origCookie)
+
+		// Before refresh interval: no Set-Cookie emitted
+		Now = func() time.Time { return base.Add(time.Hour) }
+		sess := GetSession(req, secret)
+		rec2 := httptest.NewRecorder()
+		RefreshSession(rec2, user, sess, secret, ttl)
+		if len(rec2.Header().Values("Set-Cookie")) != 0 {
+			t.Errorf("expected no Set-Cookie before interval, got %v", rec2.Header().Values("Set-Cookie"))
+		}
+
+		// After refresh interval: Set-Cookie emitted, preserving unrelated cookies
+		Now = func() time.Time { return base.Add(13 * time.Hour) }
+		sess = GetSession(req, secret)
+		rec3 := httptest.NewRecorder()
+		http.SetCookie(rec3, &http.Cookie{Name: "pbin_theme", Value: "light", Path: "/"})
+		RefreshSession(rec3, user, sess, secret, ttl)
+		RefreshSession(rec3, user, sess, secret, ttl)
+		pbinCount := 0
+		themeCount := 0
+		for _, v := range rec3.Header().Values("Set-Cookie") {
+			if strings.HasPrefix(v, CookieName+"=") {
+				pbinCount++
+			}
+			if strings.HasPrefix(v, "pbin_theme=") {
+				themeCount++
+			}
+		}
+		if pbinCount != 1 || themeCount != 1 {
+			t.Errorf("expected 1 %s and 1 pbin_theme cookie, got %v", CookieName, rec3.Header().Values("Set-Cookie"))
+		}
+
+		// ClearSession after RefreshSession removes the refreshed _pbin cookie
+		ClearSession(rec3)
+		pbinCookies := 0
+		for _, c := range rec3.Result().Cookies() {
+			if c.Name == CookieName {
+				pbinCookies++
+				if c.MaxAge >= 0 || c.Value != "" {
+					t.Errorf("expected cleared cookie, got %+v", c)
+				}
+			}
+		}
+		if pbinCookies != 1 {
+			t.Errorf("expected exactly 1 cleared %s cookie, got %d (%v)", CookieName, pbinCookies, rec3.Header().Values("Set-Cookie"))
+		}
+		Now = func() time.Time { return base }
+	})
+}

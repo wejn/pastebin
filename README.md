@@ -26,7 +26,7 @@ internal/
 **No framework.** Routes are registered directly on `http.ServeMux` (Go 1.22 pattern syntax). Templates are `html/template` embedded in the binary at compile time.
 
 **Auth model:**
-- Browser sessions: HMAC-signed cookie, 7-day TTL
+- Browser sessions: HMAC-signed cookie, configurable sliding TTL via `session_ttl_days` (default 7 days; refreshed periodically on authenticated requests)
 - API access: bearer tokens stored in the `tokens` table (`kind = api`)
 - Inbox uploads: bearer tokens with `kind = inbox` (write-only, no read access)
 - All token auth goes through the DB; config-file tokens are seeded at startup via `INSERT OR IGNORE` and can be managed (revoked, extended) from the UI
@@ -60,6 +60,7 @@ base_url: "https://paste.example.com"   # used in API responses
 database_path: "/data/pbin.db"
 uploads_dir: "/data/uploads"
 max_file_size: 26214400                 # bytes, default 25 MB
+session_ttl_days: 7                     # sliding session TTL in days, default 7
 secret_key: "..."                       # min 32 chars, keep secret
 
 users:
@@ -82,6 +83,7 @@ Config-file `token` and `inbox_token` are convenience seeds — inserted into th
 | `database_path` | `/data/pbin.db` | |
 | `uploads_dir` | `/data/uploads` | created on startup |
 | `max_file_size` | 26214400 | 25 MB |
+| `session_ttl_days` | 7 | sliding session cookie lifetime in days |
 | `base_url` | derived from request | set when behind a reverse proxy |
 | `secret_key` | — | required |
 

@@ -243,7 +243,8 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 
 // resolveUser returns the authenticated user from a Bearer token or session cookie.
 // Always reads from DB so password/admin changes take effect immediately.
-func (s *Server) resolveUser(r *http.Request) *config.User {
+// When authenticated via session cookie, refreshes the cookie if due.
+func (s *Server) resolveUser(w http.ResponseWriter, r *http.Request) *config.User {
 	if raw := auth.ExtractBearer(r); raw != "" {
 		if tok, err := s.tokens.Lookup(raw); err == nil && tok.Kind == store.TokenKindAPI {
 			if u, err := s.users.Get(tok.Owner); err == nil && u.PasswordHash != "" {
@@ -259,12 +260,13 @@ func (s *Server) resolveUser(r *http.Request) *config.User {
 	if err != nil || u.PasswordHash == "" {
 		return nil
 	}
+	auth.RefreshSession(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL())
 	return u
 }
 
 // getPaste fetches a paste, respecting the requesting user's access level.
-func (s *Server) getPaste(id string, r *http.Request) (*store.Paste, error) {
-	user := s.resolveUser(r)
+func (s *Server) getPaste(id string, w http.ResponseWriter, r *http.Request) (*store.Paste, error) {
+	user := s.resolveUser(w, r)
 	if user != nil {
 		if user.IsAdmin {
 			return s.store.GetAdmin(id)
@@ -891,7 +893,7 @@ func (s *Server) apiShareList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	paste, err := s.getPaste(id, r)
+	paste, err := s.getPaste(id, w, r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
@@ -926,7 +928,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	}
 	view := pasteView{Paste: paste}
 
-	if user := s.resolveUser(r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {
+	if user := s.resolveUser(w, r); user != nil && (user.Username == paste.Owner || user.IsAdmin) {
 		view.IsOwner = true
 		view.SharedWith, _ = s.store.ListShares(id)
 		view.Revisions, _ = s.store.ListRevisions(id)
@@ -1111,7 +1113,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 // pasteRaw serves the text body as text/plain, or for file-only pastes
 // streams the file inline (browser decides whether to display or download).
 func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
-	paste, err := s.getPaste(r.PathValue("id"), r)
+	paste, err := s.getPaste(r.PathValue("id"), w, r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
@@ -1202,7 +1204,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 
 // pasteDownload forces a file download with Content-Disposition: attachment.
 func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
-	paste, err := s.getPaste(r.PathValue("id"), r)
+	paste, err := s.getPaste(r.PathValue("id"), w, r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
@@ -1260,7 +1262,7 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
-	paste, err := s.getPaste(r.PathValue("id"), r)
+	paste, err := s.getPaste(r.PathValue("id"), w, r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
@@ -1310,7 +1312,7 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "login.html", map[string]string{"Error": "invalid credentials"})
 		return
 	}
-	auth.SetSession(w, u, s.cfg.SecretKey)
+	auth.SetSession(w, u, s.cfg.SecretKey, s.cfg.SessionTTL())
 	http.Redirect(w, r, "/admin", http.StatusFound)
 }
 
@@ -1937,11 +1939,12 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.
 		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
+	auth.RefreshSession(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL())
 	return u
 }
 
 func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) *config.User {
-	if u := s.resolveUser(r); u != nil {
+	if u := s.resolveUser(w, r); u != nil {
 		return u
 	}
 	jsonErr(w, http.StatusUnauthorized, "unauthorized")

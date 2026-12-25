@@ -221,7 +221,7 @@ func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, us
 // serveRevisionRaw handles GET /p/{id}/raw?rev=N for owners/admins: streams a
 // historical revision (archived file or text body).
 func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, paste *store.Paste) {
-	user := s.resolveUser(r)
+	user := s.resolveUser(w, r)
 	if user == nil || (!user.IsAdmin && user.Username != paste.Owner) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return

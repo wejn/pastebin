@@ -43,6 +43,11 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessWithSessionTTL(t, 0)
+}
+
+func newHarnessWithSessionTTL(t *testing.T, sessionTTLDays int) *harness {
+	t.Helper()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "test.db")
 
@@ -55,11 +60,12 @@ func newHarness(t *testing.T) *harness {
 	}
 
 	cfg := &config.Config{
-		ListenAddr:   ":0",
-		DatabasePath: dbPath,
-		UploadsDir:   filepath.Join(dir, "uploads"),
-		MaxFileSize:  1 * 1024 * 1024,
-		SecretKey:    "test-secret-key-32-bytes-minimum!",
+		ListenAddr:     ":0",
+		DatabasePath:   dbPath,
+		UploadsDir:     filepath.Join(dir, "uploads"),
+		MaxFileSize:    1 * 1024 * 1024,
+		SessionTTLDays: sessionTTLDays,
+		SecretKey:      "test-secret-key-32-bytes-minimum!",
 		Users: []config.User{
 			{Username: "alice", PasswordHash: hash("alicepw"), IsAdmin: true},
 			{Username: "bob", PasswordHash: hash("bobpw"), IsAdmin: false},

@@ -12,30 +12,58 @@ import (
 	"github.com/yourname/pbin/internal/config"
 )
 
-const cookieName = "_pbin"
-const cookieTTL = 7 * 24 * time.Hour
+const (
+	CookieName         = "_pbin"
+	DefaultSessionTTL  = 7 * 24 * time.Hour
+	MaxRefreshInterval = 12 * time.Hour
+)
+
+// Now returns the current time. Overridable in tests.
+var Now = time.Now
 
 type Session struct {
 	Username string `json:"u"`
 	Exp      int64  `json:"e"`
 }
 
-func SetSession(w http.ResponseWriter, user *config.User, secretKey string) {
-	s := Session{Username: user.Username, Exp: time.Now().Add(cookieTTL).Unix()}
+func replaceSessionCookie(w http.ResponseWriter, c *http.Cookie) {
+	prefix := CookieName + "="
+	existing := w.Header().Values("Set-Cookie")
+	if len(existing) > 0 {
+		filtered := make([]string, 0, len(existing))
+		for _, v := range existing {
+			if !strings.HasPrefix(v, prefix) {
+				filtered = append(filtered, v)
+			}
+		}
+		if len(filtered) == 0 {
+			w.Header().Del("Set-Cookie")
+		} else {
+			w.Header()["Set-Cookie"] = filtered
+		}
+	}
+	http.SetCookie(w, c)
+}
+
+func SetSession(w http.ResponseWriter, user *config.User, secretKey string, ttl time.Duration) {
+	if ttl <= 0 {
+		ttl = DefaultSessionTTL
+	}
+	s := Session{Username: user.Username, Exp: Now().Add(ttl).Unix()}
 	val := sign(s, secretKey)
-	http.SetCookie(w, &http.Cookie{
-		Name:     cookieName,
+	replaceSessionCookie(w, &http.Cookie{
+		Name:     CookieName,
 		Value:    val,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(cookieTTL.Seconds()),
+		MaxAge:   int(ttl.Seconds()),
 	})
 }
 
 func ClearSession(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
-		Name:   cookieName,
+	replaceSessionCookie(w, &http.Cookie{
+		Name:   CookieName,
 		Value:  "",
 		Path:   "/",
 		MaxAge: -1,
@@ -43,7 +71,7 @@ func ClearSession(w http.ResponseWriter) {
 }
 
 func GetSession(r *http.Request, secretKey string) *Session {
-	c, err := r.Cookie(cookieName)
+	c, err := r.Cookie(CookieName)
 	if err != nil {
 		return nil
 	}
@@ -51,10 +79,39 @@ func GetSession(r *http.Request, secretKey string) *Session {
 	if !ok {
 		return nil
 	}
-	if time.Now().Unix() > s.Exp {
+	if Now().Unix() > s.Exp {
 		return nil
 	}
 	return s
+}
+
+func RefreshInterval(ttl time.Duration) time.Duration {
+	if ttl <= 0 {
+		ttl = DefaultSessionTTL
+	}
+	d := ttl / 4
+	if d > MaxRefreshInterval {
+		return MaxRefreshInterval
+	}
+	return d
+}
+
+func ShouldRefresh(s *Session, ttl time.Duration) bool {
+	if s == nil {
+		return false
+	}
+	if ttl <= 0 {
+		ttl = DefaultSessionTTL
+	}
+	remaining := time.Unix(s.Exp, 0).Sub(Now())
+	return remaining > 0 && remaining <= ttl-RefreshInterval(ttl)
+}
+
+func RefreshSession(w http.ResponseWriter, user *config.User, sess *Session, secretKey string, ttl time.Duration) {
+	if w == nil || user == nil || !ShouldRefresh(sess, ttl) {
+		return
+	}
+	SetSession(w, user, secretKey, ttl)
 }
 
 // ExtractBearer returns the raw Bearer token from the request, or "".
