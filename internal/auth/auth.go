@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -13,9 +14,10 @@ import (
 )
 
 const (
-	CookieName         = "_pbin"
-	DefaultSessionTTL  = 7 * 24 * time.Hour
-	MaxRefreshInterval = 12 * time.Hour
+	CookieName           = "_pbin"
+	DefaultSessionTTL    = 7 * 24 * time.Hour
+	DefaultSessionMaxAge = 30 * 24 * time.Hour
+	MaxRefreshInterval   = 12 * time.Hour
 )
 
 // Now returns the current time. Overridable in tests.
@@ -24,7 +26,17 @@ var Now = time.Now
 type Session struct {
 	Username string `json:"u"`
 	Exp      int64  `json:"e"`
+	Iat      int64  `json:"i,omitempty"`
+	Jti      string `json:"j,omitempty"`
 	Version  string `json:"v,omitempty"`
+}
+
+func newJTI() string {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand failed: " + err.Error())
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 func passwordVersion(passwordHash, secretKey string) string {
@@ -33,8 +45,8 @@ func passwordVersion(passwordHash, secretKey string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:9])
 }
 
-func replaceSessionCookie(w http.ResponseWriter, c *http.Cookie) {
-	prefix := CookieName + "="
+func replaceCookie(w http.ResponseWriter, c *http.Cookie) {
+	prefix := c.Name + "="
 	existing := w.Header().Values("Set-Cookie")
 	if len(existing) > 0 {
 		filtered := make([]string, 0, len(existing))
@@ -52,29 +64,36 @@ func replaceSessionCookie(w http.ResponseWriter, c *http.Cookie) {
 	http.SetCookie(w, c)
 }
 
-func SetSession(w http.ResponseWriter, user *config.User, secretKey string, ttl time.Duration, secure bool) {
-	if ttl <= 0 {
-		ttl = DefaultSessionTTL
-	}
-	s := Session{
-		Username: user.Username,
-		Exp:      Now().Add(ttl).Unix(),
-		Version:  passwordVersion(user.PasswordHash, secretKey),
-	}
+func writeSessionCookie(w http.ResponseWriter, s Session, secretKey string, maxAgeSeconds int, secure bool) {
 	val := sign(s, secretKey)
-	replaceSessionCookie(w, &http.Cookie{
+	replaceCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    val,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(ttl.Seconds()),
+		MaxAge:   maxAgeSeconds,
 	})
 }
 
+func SetSession(w http.ResponseWriter, user *config.User, secretKey string, ttl time.Duration, secure bool) {
+	if ttl <= 0 {
+		ttl = DefaultSessionTTL
+	}
+	now := Now()
+	s := Session{
+		Username: user.Username,
+		Exp:      now.Add(ttl).Unix(),
+		Iat:      now.Unix(),
+		Jti:      newJTI(),
+		Version:  passwordVersion(user.PasswordHash, secretKey),
+	}
+	writeSessionCookie(w, s, secretKey, int(ttl.Seconds()), secure)
+}
+
 func ClearSession(w http.ResponseWriter, secure bool) {
-	replaceSessionCookie(w, &http.Cookie{
+	replaceCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    "",
 		Path:     "/",
@@ -87,10 +106,24 @@ func ClearSession(w http.ResponseWriter, secure bool) {
 
 // VerifyUser checks that the session matches an active user whose password has not changed.
 func VerifyUser(s *Session, user *config.User, secretKey string) bool {
-	if s == nil || user == nil || user.PasswordHash == "" || s.Username != user.Username {
+	if s == nil || user == nil || user.Disabled || user.PasswordHash == "" || s.Username != user.Username {
 		return false
 	}
 	return hmac.Equal([]byte(s.Version), []byte(passwordVersion(user.PasswordHash, secretKey)))
+}
+
+// IsWithinMaxAge reports whether s has not exceeded its absolute maximum lifetime.
+func IsWithinMaxAge(s *Session, maxAge time.Duration) bool {
+	if s == nil {
+		return false
+	}
+	if maxAge <= 0 {
+		maxAge = DefaultSessionMaxAge
+	}
+	if s.Iat == 0 {
+		return true
+	}
+	return Now().Unix() <= s.Iat+int64(maxAge.Seconds())
 }
 
 func GetSession(r *http.Request, secretKey string) *Session {
@@ -131,10 +164,119 @@ func ShouldRefresh(s *Session, ttl time.Duration) bool {
 }
 
 func RefreshSession(w http.ResponseWriter, user *config.User, sess *Session, secretKey string, ttl time.Duration, secure bool) {
+	RefreshSessionWithMaxAge(w, user, sess, secretKey, ttl, DefaultSessionMaxAge, secure)
+}
+
+// RefreshSessionWithMaxAge extends a session's expiry while preserving its Iat and Jti,
+// clamped to Iat + maxAge so sessions cannot live indefinitely.
+func RefreshSessionWithMaxAge(w http.ResponseWriter, user *config.User, sess *Session, secretKey string, ttl, maxAge time.Duration, secure bool) {
 	if w == nil || user == nil || !ShouldRefresh(sess, ttl) {
 		return
 	}
-	SetSession(w, user, secretKey, ttl, secure)
+	if ttl <= 0 {
+		ttl = DefaultSessionTTL
+	}
+	if maxAge <= 0 {
+		maxAge = DefaultSessionMaxAge
+	}
+	now := Now()
+	nowUnix := now.Unix()
+	newExp := now.Add(ttl).Unix()
+	if sess.Iat > 0 {
+		absExp := sess.Iat + int64(maxAge.Seconds())
+		if newExp > absExp {
+			newExp = absExp
+		}
+	}
+	if newExp <= sess.Exp {
+		return
+	}
+	maxAgeSec := int(newExp - nowUnix)
+	if maxAgeSec <= 0 {
+		return
+	}
+	updated := Session{
+		Username: user.Username,
+		Exp:      newExp,
+		Iat:      sess.Iat,
+		Jti:      sess.Jti,
+		Version:  passwordVersion(user.PasswordHash, secretKey),
+	}
+	if updated.Iat == 0 {
+		updated.Iat = nowUnix
+	}
+	if updated.Jti == "" {
+		updated.Jti = newJTI()
+	}
+	writeSessionCookie(w, updated, secretKey, maxAgeSec, secure)
+}
+
+type flashPayload struct {
+	Name string `json:"n"`
+	Val  string `json:"v"`
+	Exp  int64  `json:"e"`
+}
+
+// SetFlashCookie sets a short-lived HMAC-signed HttpOnly cookie for one-time secret display.
+func SetFlashCookie(w http.ResponseWriter, name, path, val, secretKey string, secure bool) {
+	p := flashPayload{
+		Name: name,
+		Val:  val,
+		Exp:  Now().Add(60 * time.Second).Unix(),
+	}
+	raw, _ := json.Marshal(p)
+	b64 := base64.RawURLEncoding.EncodeToString(raw)
+	mac := hmac.New(sha256.New, []byte("flash:"+secretKey))
+	mac.Write([]byte(b64))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	replaceCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    b64 + "." + sig,
+		Path:     path,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   60,
+	})
+}
+
+// PopFlashCookie verifies and returns a flash cookie's value, clearing the cookie immediately.
+func PopFlashCookie(w http.ResponseWriter, r *http.Request, name, path, secretKey string, secure bool) string {
+	c, err := r.Cookie(name)
+	if err != nil {
+		return ""
+	}
+	replaceCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     path,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+	parts := strings.SplitN(c.Value, ".", 2)
+	if len(parts) != 2 {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte("flash:"+secretKey))
+	mac.Write([]byte(parts[0]))
+	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(parts[1]), []byte(expected)) {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return ""
+	}
+	var p flashPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return ""
+	}
+	if p.Name != name || Now().Unix() > p.Exp {
+		return ""
+	}
+	return p.Val
 }
 
 // ExtractBearer returns the raw Bearer token from the request, or "".

@@ -199,4 +199,98 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		}
 		Now = func() time.Time { return base }
 	})
+
+	t.Run("VerifyUser rejects Disabled user", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		SetSession(rec, user, secret, DefaultSessionTTL, false)
+		req := httptest.NewRequest("GET", "/", nil)
+		req.AddCookie(rec.Result().Cookies()[0])
+		sess := GetSession(req, secret)
+		disabled := &config.User{Username: "alice", PasswordHash: user.PasswordHash, Disabled: true}
+		if VerifyUser(sess, disabled, secret) {
+			t.Errorf("expected VerifyUser false for disabled user even with PasswordHash set")
+		}
+	})
+
+	t.Run("RefreshSessionWithMaxAge preserves Iat/Jti and enforces absolute cap", func(t *testing.T) {
+		ttl := 24 * time.Hour
+		maxAge := 36 * time.Hour
+		Now = func() time.Time { return base }
+		rec := httptest.NewRecorder()
+		SetSession(rec, user, secret, ttl, false)
+		origCookie := rec.Result().Cookies()[0]
+		req := httptest.NewRequest("GET", "/", nil)
+		req.AddCookie(origCookie)
+		origSess := GetSession(req, secret)
+		if origSess.Iat != base.Unix() || origSess.Jti == "" {
+			t.Fatalf("expected Iat and Jti set on new session, got %+v", origSess)
+		}
+
+		// At T0+18h: refreshes, clamps Exp to T0+36h, preserves Iat and Jti
+		Now = func() time.Time { return base.Add(18 * time.Hour) }
+		rec2 := httptest.NewRecorder()
+		RefreshSessionWithMaxAge(rec2, user, origSess, secret, ttl, maxAge, false)
+		refreshedCookies := rec2.Result().Cookies()
+		if len(refreshedCookies) != 1 {
+			t.Fatalf("expected refreshed cookie, got %+v", refreshedCookies)
+		}
+		req2 := httptest.NewRequest("GET", "/", nil)
+		req2.AddCookie(refreshedCookies[0])
+		refSess := GetSession(req2, secret)
+		if refSess == nil {
+			t.Fatalf("expected valid refreshed session")
+		}
+		if refSess.Iat != origSess.Iat || refSess.Jti != origSess.Jti {
+			t.Errorf("refresh must preserve Iat/Jti: orig=%+v ref=%+v", origSess, refSess)
+		}
+		if refSess.Exp != base.Add(maxAge).Unix() {
+			t.Errorf("Exp = %d, want clamped %d", refSess.Exp, base.Add(maxAge).Unix())
+		}
+		if !IsWithinMaxAge(refSess, maxAge) {
+			t.Errorf("expected IsWithinMaxAge true before maxAge")
+		}
+
+		// Past maxAge: IsWithinMaxAge returns false
+		Now = func() time.Time { return base.Add(maxAge + time.Second) }
+		if IsWithinMaxAge(refSess, maxAge) {
+			t.Errorf("expected IsWithinMaxAge false after maxAge")
+		}
+		Now = func() time.Time { return base }
+	})
+
+	t.Run("SetFlashCookie and PopFlashCookie are one-time and signed", func(t *testing.T) {
+		Now = func() time.Time { return base }
+		rec := httptest.NewRecorder()
+		SetFlashCookie(rec, "_pbin_newtok", "/admin/tokens", "secret-api-tok", secret, false)
+		ck := rec.Result().Cookies()[0]
+
+		req := httptest.NewRequest("GET", "/admin/tokens", nil)
+		req.AddCookie(ck)
+		recPop := httptest.NewRecorder()
+		got := PopFlashCookie(recPop, req, "_pbin_newtok", "/admin/tokens", secret, false)
+		if got != "secret-api-tok" {
+			t.Errorf("PopFlashCookie = %q, want secret-api-tok", got)
+		}
+		if cleared := recPop.Result().Cookies(); len(cleared) != 1 || cleared[0].MaxAge >= 0 {
+			t.Errorf("expected flash cookie cleared after pop, got %+v", cleared)
+		}
+
+		// Tampered value rejected
+		tampered := *ck
+		tampered.Value = ck.Value + "x"
+		reqBad := httptest.NewRequest("GET", "/admin/tokens", nil)
+		reqBad.AddCookie(&tampered)
+		if v := PopFlashCookie(httptest.NewRecorder(), reqBad, "_pbin_newtok", "/admin/tokens", secret, false); v != "" {
+			t.Errorf("expected empty string for tampered flash cookie, got %q", v)
+		}
+
+		// Expired flash rejected
+		Now = func() time.Time { return base.Add(61 * time.Second) }
+		reqExp := httptest.NewRequest("GET", "/admin/tokens", nil)
+		reqExp.AddCookie(ck)
+		if v := PopFlashCookie(httptest.NewRecorder(), reqExp, "_pbin_newtok", "/admin/tokens", secret, false); v != "" {
+			t.Errorf("expected empty string for expired flash cookie, got %q", v)
+		}
+		Now = func() time.Time { return base }
+	})
 }
