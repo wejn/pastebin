@@ -210,7 +210,7 @@ users:
 		}
 	})
 
-	t.Run("raw_inline_html defaults to true and respects false", func(t *testing.T) {
+	t.Run("raw_inline_html defaults to false and respects true", func(t *testing.T) {
 		pDef := writeTempConfig(t, `
 secret_key: "0123456789abcdef0123456789abcdef"
 users:
@@ -221,23 +221,80 @@ users:
 		if err != nil {
 			t.Fatalf("Load default failed: %v", err)
 		}
-		if !cfgDef.AllowRawInlineHTML() {
-			t.Errorf("AllowRawInlineHTML() = false, want true by default")
+		if cfgDef.AllowRawInlineHTML() {
+			t.Errorf("AllowRawInlineHTML() = true, want false by default")
 		}
 
-		pFalse := writeTempConfig(t, `
+		pTrue := writeTempConfig(t, `
 secret_key: "0123456789abcdef0123456789abcdef"
-raw_inline_html: false
+raw_inline_html: true
 users:
   - username: alice
     password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
-		cfgFalse, err := Load(pFalse)
+		cfgTrue, err := Load(pTrue)
 		if err != nil {
-			t.Fatalf("Load false failed: %v", err)
+			t.Fatalf("Load true failed: %v", err)
 		}
-		if cfgFalse.AllowRawInlineHTML() {
-			t.Errorf("AllowRawInlineHTML() = true, want false")
+		if !cfgTrue.AllowRawInlineHTML() {
+			t.Errorf("AllowRawInlineHTML() = false, want true")
+		}
+	})
+
+	t.Run("validates sandbox_base_url and sandbox_listen_addr", func(t *testing.T) {
+		const validHash = "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
+		for _, bad := range []string{
+			"sandbox.example.com",
+			"javascript:alert(1)",
+			"https://raw.example.com?x=1",
+			"https://raw.example.com#frag",
+		} {
+			p := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+sandbox_base_url: "`+bad+`"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+			if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "sandbox_base_url") {
+				t.Errorf("expected sandbox_base_url error for %q, got %v", bad, err)
+			}
+		}
+
+		pSame := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+base_url: "https://paste.example.com"
+sandbox_base_url: "https://paste.example.com:443"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		if _, err := Load(pSame); err == nil || !strings.Contains(err.Error(), "different origin") {
+			t.Errorf("expected same-origin error, got %v", err)
+		}
+
+		pListenOnly := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+sandbox_listen_addr: "127.0.0.1:8081"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		if _, err := Load(pListenOnly); err == nil || !strings.Contains(err.Error(), "sandbox_listen_addr") {
+			t.Errorf("expected sandbox_listen_addr requires sandbox_base_url error, got %v", err)
+		}
+
+		pGood := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+base_url: "https://paste.example.com"
+sandbox_base_url: "https://raw.pbin-usercontent.example"
+sandbox_listen_addr: "127.0.0.1:8081"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		if _, err := Load(pGood); err != nil {
+			t.Errorf("expected valid sandbox config accepted, got %v", err)
 		}
 	})
 

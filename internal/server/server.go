@@ -65,6 +65,9 @@ type Server struct {
 	tokens            *store.TokenStore
 	users             *store.UserStore
 	mux               *http.ServeMux
+	sandboxBaseURL    string
+	sandboxHost       string
+	sandboxMux        *http.ServeMux
 	csrf              *http.CrossOriginProtection
 	trustedProxies    []netip.Prefix
 	loginLimiter          *rateLimiter
@@ -104,6 +107,15 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		inboxFailLimiter:      newRateLimiter(30, time.Minute, 4096),
 		bearerFailLimiter:     newRateLimiter(30, time.Minute, 4096),
 		logger:                log.Default(),
+	}
+	if cfg.SandboxBaseURL != "" {
+		su, err := url.Parse(cfg.SandboxBaseURL)
+		if err != nil || (su.Scheme != "http" && su.Scheme != "https") || su.Host == "" || su.RawQuery != "" || su.Fragment != "" {
+			return nil, fmt.Errorf("invalid sandbox_base_url %q", cfg.SandboxBaseURL)
+		}
+		s.sandboxBaseURL = strings.TrimRight(cfg.SandboxBaseURL, "/")
+		s.sandboxHost = canonicalOriginHost(su.Scheme, su.Host)
+		s.initSandboxMux()
 	}
 
 	tmpls, err := template.New("").Funcs(template.FuncMap{
@@ -233,6 +245,10 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 func (s *Server) SetLogger(l *log.Logger) { s.logger = l }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.isSandboxHost(r) {
+		s.SandboxHandler().ServeHTTP(w, r)
+		return
+	}
 	s.loggingMiddleware(s.securityHeadersMiddleware(s.csrf.Handler(s.mux))).ServeHTTP(w, r)
 }
 
@@ -274,19 +290,29 @@ func isInboxPath(p string) bool {
 	return cleaned == "/inbox" || strings.HasPrefix(cleaned, "/inbox/") || strings.Contains(cleaned, "/inbox/")
 }
 
+func hasSigQueryParam(query string) bool {
+	lower := strings.ToLower(query)
+	return strings.HasPrefix(lower, "sig=") || strings.Contains(lower, "&sig=")
+}
+
 func redactRequestURI(decodedPath, rawURI string) string {
 	if isInboxPath(decodedPath) {
 		return "/inbox/[redacted]"
 	}
 	rawPath := rawURI
+	rawQuery := ""
 	if q := strings.IndexByte(rawURI, '?'); q >= 0 {
 		rawPath = rawURI[:q]
+		rawQuery = rawURI[q+1:]
 	}
 	if isInboxPath(rawPath) || strings.Contains(strings.ToLower(rawURI), "/inbox/") {
 		return "/inbox/[redacted]"
 	}
 	if unesc, err := url.PathUnescape(rawPath); err == nil && isInboxPath(unesc) {
 		return "/inbox/[redacted]"
+	}
+	if rawQuery != "" && hasSigQueryParam(rawQuery) {
+		return rawPath + "?[redacted]"
 	}
 	return rawURI
 }
@@ -1521,6 +1547,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		IsImage         bool   // raster image paste: no text diffs, show preview
 		IsEditableImage bool   // annotator can open it (owner/admin, latest only)
 		ImageSrc        string // URL for <img> preview (raw or ?rev=N)
+		PreviewURL      string // isolated sandbox origin preview URL (markup pastes only)
 	}
 	view := pasteView{Paste: paste, Nonce: cspNonce(r)}
 
@@ -1751,6 +1778,9 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 
 	view.EditOnLoad = view.IsOwner && view.IsEditable && view.ViewingRev == 0 && truthy(q.Get("edit"))
 	view.RenameOnLoad = view.IsOwner && !view.IsEditable && view.ViewingRev == 0 && truthy(q.Get("rename"))
+	if view.ViewingRev == 0 {
+		view.PreviewURL = s.previewURL(paste)
+	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "paste.html", view)
@@ -1778,7 +1808,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 	// Text body takes priority (legacy body-column pastes)
 	if !paste.FilePath.Valid && paste.Body.Valid {
 		data := []byte(paste.Body.String)
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:")
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		safeTitle := sanitizeFilename(paste.Title.String)
 		if isPrintableText(paste.Body.String) {
@@ -1818,7 +1848,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		}
 		defer f.Close()
 
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:")
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 
 		looksLikeBinary := isBinaryType(ct)
@@ -1832,7 +1862,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 
 		// Known browser-renderable types keep their real content-type (PDF, JSON,
 		// audio/*, video/*, image/svg+xml, …). When raw_inline_html is enabled
-		// (default), HTML/XHTML/XML/SVG are served inline under a script-less CSP
+		// (default false), HTML/XHTML/XML/SVG are served inline under a script-less CSP
 		// sandbox (opaque origin, inline styles & data: images/fonts allowed, no
 		// scripts/forms/plugins/external requests). When disabled, they are
 		// normalized to text/plain; charset=utf-8. Unknown text-like types promoted
@@ -1843,7 +1873,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 			serveCT = "text/plain; charset=utf-8"
 		} else if isInlineMarkupType(base) {
 			if s.cfg.AllowRawInlineHTML() {
-				w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'")
+				w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 			} else {
 				serveCT = "text/plain; charset=utf-8"
 			}
@@ -1876,7 +1906,7 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 		s.serveRevisionRaw(w, r, user, paste, "attachment")
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if !paste.Public || user != nil || len(w.Header().Values("Set-Cookie")) > 0 {
 		w.Header().Set("Cache-Control", "private, no-store")

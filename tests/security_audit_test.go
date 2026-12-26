@@ -1315,7 +1315,7 @@ func TestSecurityAudit_Round3(t *testing.T) {
 			t.Errorf("plain text fake.png was stored as image/png")
 		}
 
-		// text/html served inline on /raw by default under script-less CSP sandbox.
+		// text/html normalized to text/plain; charset=utf-8 on /raw by default under CSP sandbox.
 		_, htmlPr := h.createPasteAPI(h.aliceToken, pasteOpts{
 			filename:    "page.html",
 			fileContent: []byte("<style>body{color:red}</style><script>alert(1)</script>"),
@@ -1324,9 +1324,9 @@ func TestSecurityAudit_Round3(t *testing.T) {
 		})
 		hr := h.get(nil, "/p/"+htmlPr.ID+"/raw")
 		hr.Body.Close()
-		h.assertHeader(hr, "Content-Type", "text/html")
+		h.assertHeader(hr, "Content-Type", "text/plain; charset=utf-8")
 		h.assertHeader(hr, "Content-Disposition", "inline")
-		h.assertHeader(hr, "Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'")
+		h.assertHeader(hr, "Content-Security-Policy", "sandbox; default-src 'none'; img-src data:; frame-ancestors 'none'")
 
 		// Valid PNG cannot be renamed to .md (422).
 		var pngBuf bytes.Buffer
@@ -1869,9 +1869,10 @@ func TestSecurityAudit_Round4(t *testing.T) {
 		}
 	})
 
-	t.Run("raw_inline_html renders HTML/XHTML/XML/SVG under script-less sandbox when on and plain text when off", func(t *testing.T) {
+	t.Run("raw_inline_html defaults to false (normalizes markup incl text/xsl to plain text) and renders under script-less sandbox when true", func(t *testing.T) {
 		h := newHarness(t)
-		const wantCSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'"
+		const wantDefaultCSP = "sandbox; default-src 'none'; img-src data:; frame-ancestors 'none'"
+		const wantInlineCSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 		markupTypes := []struct {
 			name string
 			ct   string
@@ -1882,6 +1883,7 @@ func TestSecurityAudit_Round4(t *testing.T) {
 			{"doc.xml", "text/xml", "<root/>"},
 			{"data.xml", "application/xml", "<root/>"},
 			{"pic.svg", "image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>`},
+			{"style.xsl", "text/xsl", `<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>`},
 		}
 		for _, tc := range markupTypes {
 			_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
@@ -1890,20 +1892,18 @@ func TestSecurityAudit_Round4(t *testing.T) {
 			r := h.get(nil, "/p/"+pr.ID+"/raw")
 			r.Body.Close()
 			h.assertStatus(r, http.StatusOK)
-			h.assertHeader(r, "Content-Type", tc.ct)
-			h.assertHeader(r, "Content-Disposition", "inline")
-			csp := r.Header.Get("Content-Security-Policy")
-			if csp != wantCSP {
-				t.Errorf("%s CSP = %q, want %q", tc.name, csp, wantCSP)
+			if got := r.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+				t.Errorf("default %s Content-Type = %q, want text/plain; charset=utf-8", tc.name, got)
 			}
-			if strings.Contains(csp, "allow-scripts") || strings.Contains(csp, "allow-same-origin") {
-				t.Errorf("%s CSP unexpectedly allows scripts or same-origin: %q", tc.name, csp)
+			h.assertHeader(r, "Content-Disposition", "inline")
+			if csp := r.Header.Get("Content-Security-Policy"); csp != wantDefaultCSP {
+				t.Errorf("default %s CSP = %q, want %q", tc.name, csp, wantDefaultCSP)
 			}
 		}
 
-		// With raw_inline_html: false, all 5 normalize to text/plain; charset=utf-8
+		// With raw_inline_html: true, markup serves real Content-Type under script-less CSP sandbox.
 		dir := t.TempDir()
-		dbPath := filepath.Join(dir, "nohtml.db")
+		dbPath := filepath.Join(dir, "inlinehtml.db")
 		database, err := db.Open(dbPath)
 		if err != nil {
 			t.Fatal(err)
@@ -1920,12 +1920,12 @@ func TestSecurityAudit_Round4(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		off := false
+		on := true
 		cfg := &config.Config{
 			DatabasePath:  dbPath,
 			UploadsDir:    filepath.Join(dir, "uploads"),
 			MaxFileSize:   1 << 20,
-			RawInlineHTML: &off,
+			RawInlineHTML: &on,
 			SecretKey:     "test-secret-key-32-bytes-minimum!",
 		}
 		srv, err := server.New(cfg, st, ts, us)
@@ -1962,8 +1962,18 @@ func TestSecurityAudit_Round4(t *testing.T) {
 				t.Fatal(err)
 			}
 			rr.Body.Close()
-			if got := rr.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
-				t.Errorf("raw_inline_html=false %s Content-Type = %q, want text/plain; charset=utf-8", tc.name, got)
+			if got := rr.Header.Get("Content-Type"); !strings.Contains(got, tc.ct) {
+				t.Errorf("raw_inline_html=true %s Content-Type = %q, want %q", tc.name, got, tc.ct)
+			}
+			if disp := rr.Header.Get("Content-Disposition"); !strings.Contains(disp, "inline") {
+				t.Errorf("raw_inline_html=true %s Content-Disposition = %q, want inline", tc.name, disp)
+			}
+			csp := rr.Header.Get("Content-Security-Policy")
+			if csp != wantInlineCSP {
+				t.Errorf("raw_inline_html=true %s CSP = %q, want %q", tc.name, csp, wantInlineCSP)
+			}
+			if strings.Contains(csp, "allow-scripts") || strings.Contains(csp, "allow-same-origin") {
+				t.Errorf("raw_inline_html=true %s CSP unexpectedly allows scripts or same-origin: %q", tc.name, csp)
 			}
 		}
 	})
@@ -2559,6 +2569,257 @@ func TestSecurityAudit_Round5(t *testing.T) {
 			h.assertStatus(ri, http.StatusUnprocessableEntity)
 		}
 	})
+
+	t.Run("isolated sandbox preview origin serves stripped markup with signed private URLs and log redaction", func(t *testing.T) {
+		origNow := auth.Now
+		t.Cleanup(func() { auth.Now = origNow })
+		baseTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		auth.Now = func() time.Time { return baseTime }
+
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "sandbox.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		apiTok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := &config.Config{
+			DatabasePath:   dbPath,
+			UploadsDir:     filepath.Join(dir, "uploads"),
+			MaxFileSize:    1 << 20,
+			SecretKey:      "test-secret-key-32-bytes-minimum!",
+			BaseURL:        "http://paste.local",
+			SandboxBaseURL: "http://sandbox.local",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		var logBuf bytes.Buffer
+		logW := &syncWriter{mu: &mu, buf: &logBuf}
+		srv.SetLogger(log.New(logW, "", 0))
+
+		mainSrv := httptest.NewServer(srv)
+		t.Cleanup(mainSrv.Close)
+		sbSrv := httptest.NewServer(srv.SandboxHandler())
+		t.Cleanup(sbSrv.Close)
+
+		upload := func(name, ct, content string, public bool) pasteResp {
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			if public {
+				mw.WriteField("public", "true")
+			}
+			hdr := make(textproto.MIMEHeader)
+			hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, name))
+			hdr.Set("Content-Type", ct)
+			fw, _ := mw.CreatePart(hdr)
+			fw.Write([]byte(content))
+			mw.Close()
+			req, _ := http.NewRequest("POST", mainSrv.URL+"/api/paste", &buf)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			req.Header.Set("Authorization", "Bearer "+apiTok.Value)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("upload %s status=%d body=%s", name, resp.StatusCode, readBody(resp))
+			}
+			var pr pasteResp
+			json.NewDecoder(resp.Body).Decode(&pr)
+			return pr
+		}
+
+		// Public HTML with meta refresh, link dns-prefetch, base, and benign style/body.
+		rawHTML := `<!DOCTYPE html><html><head><meta http-equiv="Refresh" content="0;url=https://evil.example"><link rel="dns-prefetch" href="//evil.example"><base href="https://evil.example/"><style>p{color:green}</style></head><body><p>ok</p></body></html>`
+		pubHTML := upload("page.html", "text/html", rawHTML, true)
+
+		// /raw on main host stays byte-exact text/plain.
+		rawResp, err := http.Get(mainSrv.URL + "/p/" + pubHTML.ID + "/raw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotRaw := readBody(rawResp)
+		rawResp.Body.Close()
+		if rawResp.Header.Get("Content-Type") != "text/plain; charset=utf-8" || gotRaw != rawHTML {
+			t.Errorf("main /raw changed: ct=%q body=%q", rawResp.Header.Get("Content-Type"), gotRaw)
+		}
+
+		// Sandbox preview serves real HTML with navigation tags stripped & strict headers.
+		const wantSandboxCSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+		prevResp, err := http.Get(sbSrv.URL + "/p/" + pubHTML.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prevBody := readBody(prevResp)
+		prevResp.Body.Close()
+		if prevResp.StatusCode != http.StatusOK {
+			t.Fatalf("sandbox HTML preview status=%d body=%s", prevResp.StatusCode, prevBody)
+		}
+		if prevResp.Header.Get("Content-Type") != "text/html" {
+			t.Errorf("sandbox HTML Content-Type = %q, want text/html", prevResp.Header.Get("Content-Type"))
+		}
+		if prevResp.Header.Get("Content-Security-Policy") != wantSandboxCSP {
+			t.Errorf("sandbox HTML CSP = %q, want %q", prevResp.Header.Get("Content-Security-Policy"), wantSandboxCSP)
+		}
+		if prevResp.Header.Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("sandbox HTML Referrer-Policy = %q, want no-referrer", prevResp.Header.Get("Referrer-Policy"))
+		}
+		for _, bad := range []string{"evil.example", "<meta", "<link", "<base"} {
+			if strings.Contains(strings.ToLower(prevBody), bad) {
+				t.Errorf("sandbox HTML preview leaked %q: %s", bad, prevBody)
+			}
+		}
+		if !strings.Contains(prevBody, "<p>ok</p>") {
+			t.Errorf("sandbox HTML preview lost content: %s", prevBody)
+		}
+
+		// Host-based dispatch via ServeHTTP routes sandbox.local to sandbox handler.
+		hostReq := httptest.NewRequest("GET", "http://sandbox.local/p/"+pubHTML.ID, nil)
+		hostRec := httptest.NewRecorder()
+		srv.ServeHTTP(hostRec, hostReq)
+		if hostRec.Code != http.StatusOK || hostRec.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("Host-dispatched sandbox preview failed: code=%d rp=%q", hostRec.Code, hostRec.Header().Get("Referrer-Policy"))
+		}
+		hostAdminReq := httptest.NewRequest("GET", "http://sandbox.local/admin", nil)
+		hostAdminRec := httptest.NewRecorder()
+		srv.ServeHTTP(hostAdminRec, hostAdminReq)
+		if hostAdminRec.Code != http.StatusNotFound {
+			t.Errorf("Host-dispatched sandbox /admin = %d, want 404", hostAdminRec.Code)
+		}
+
+		// Public SVG with XHTML-namespaced meta refresh gets stripped on sandbox preview.
+		rawSVG := `<svg xmlns="http://www.w3.org/2000/svg"><meta xmlns="http://www.w3.org/1999/xhtml" http-equiv="refresh" content="0;url=https://evil.example"/><circle r="5"/></svg>`
+		pubSVG := upload("pic.svg", "image/svg+xml", rawSVG, true)
+		svgResp, err := http.Get(sbSrv.URL + "/p/" + pubSVG.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svgBody := readBody(svgResp)
+		svgResp.Body.Close()
+		if svgResp.StatusCode != http.StatusOK || svgResp.Header.Get("Content-Type") != "image/svg+xml" {
+			t.Errorf("sandbox SVG status=%d ct=%q", svgResp.StatusCode, svgResp.Header.Get("Content-Type"))
+		}
+		if strings.Contains(strings.ToLower(svgBody), "refresh") || strings.Contains(strings.ToLower(svgBody), "<meta") {
+			t.Errorf("sandbox SVG leaked meta refresh: %s", svgBody)
+		}
+		if !strings.Contains(svgBody, "<circle") {
+			t.Errorf("sandbox SVG lost circle element: %s", svgBody)
+		}
+
+		// Non-markup paste returns 404 on sandbox; /admin and /api/paste return 404.
+		txtPaste := upload("note.txt", "text/plain", "hello world", true)
+		for _, p := range []string{"/p/" + txtPaste.ID, "/admin", "/api/paste"} {
+			r, err := http.Get(sbSrv.URL + p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+			if r.StatusCode != http.StatusNotFound {
+				t.Errorf("sandbox %s status=%d, want 404", p, r.StatusCode)
+			}
+		}
+
+		// Private HTML paste: /p/{id} renders signed PreviewURL.
+		privHTML := upload("priv.html", "text/html", "<p>secret preview</p>", false)
+		noSig, err := http.Get(sbSrv.URL + "/p/" + privHTML.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		noSig.Body.Close()
+		if noSig.StatusCode != http.StatusForbidden {
+			t.Errorf("private sandbox preview without sig status=%d, want 403", noSig.StatusCode)
+		}
+
+		viewReq, _ := http.NewRequest("GET", mainSrv.URL+"/p/"+privHTML.ID, nil)
+		viewReq.Header.Set("Authorization", "Bearer "+apiTok.Value)
+		viewResp, err := http.DefaultClient.Do(viewReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewHTML := readBody(viewResp)
+		viewResp.Body.Close()
+		rePrev := regexp.MustCompile(`http://sandbox\.local/p/` + regexp.QuoteMeta(privHTML.ID) + `\?exp=[0-9]+&(?:amp;)?sig=[A-Za-z0-9_-]+`)
+		previewURL := strings.ReplaceAll(rePrev.FindString(viewHTML), "&amp;", "&")
+		if previewURL == "" {
+			t.Fatalf("expected signed PreviewURL in paste view HTML, got: %s", truncate(viewHTML, 500))
+		}
+		pu, err := url.Parse(previewURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sigVal := pu.Query().Get("sig")
+
+		// Valid signed PreviewURL succeeds.
+		okPrev, err := http.Get(sbSrv.URL + pu.RequestURI())
+		if err != nil {
+			t.Fatal(err)
+		}
+		okBody := readBody(okPrev)
+		okPrev.Body.Close()
+		if okPrev.StatusCode != http.StatusOK || !strings.Contains(okBody, "secret preview") {
+			t.Errorf("signed private preview failed: status=%d body=%s", okPrev.StatusCode, okBody)
+		}
+		if okPrev.Header.Get("Cache-Control") != "private, no-store" {
+			t.Errorf("private preview Cache-Control=%q, want private, no-store", okPrev.Header.Get("Cache-Control"))
+		}
+
+		// Access log must redact ?sig=.
+		logged := waitLogContains(logW, "?[redacted]", 2*time.Second)
+		if strings.Contains(logged, sigVal) {
+			t.Errorf("access log leaked preview sig %q: %s", sigVal, logged)
+		}
+
+		// Expired preview token returns 403.
+		auth.Now = func() time.Time { return baseTime.Add(61 * time.Second) }
+		expPrev, err := http.Get(sbSrv.URL + pu.RequestURI())
+		if err != nil {
+			t.Fatal(err)
+		}
+		expPrev.Body.Close()
+		if expPrev.StatusCode != http.StatusForbidden {
+			t.Errorf("expired signed preview status=%d, want 403", expPrev.StatusCode)
+		}
+		auth.Now = func() time.Time { return baseTime }
+
+		// Editing the paste changes UpdatedAt, invalidating the old sig.
+		editBody := url.Values{"body": {"<p>edited secret</p>"}}.Encode()
+		editReq, _ := http.NewRequest("PUT", mainSrv.URL+"/api/paste/"+privHTML.ID, strings.NewReader(editBody))
+		editReq.Header.Set("Authorization", "Bearer "+apiTok.Value)
+		editReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		editResp, err := http.DefaultClient.Do(editReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		editResp.Body.Close()
+		if editResp.StatusCode != http.StatusOK {
+			t.Fatalf("edit private HTML status=%d", editResp.StatusCode)
+		}
+		stalePrev, err := http.Get(sbSrv.URL + pu.RequestURI())
+		if err != nil {
+			t.Fatal(err)
+		}
+		stalePrev.Body.Close()
+		if stalePrev.StatusCode != http.StatusForbidden {
+			t.Errorf("stale signed preview after edit status=%d, want 403", stalePrev.StatusCode)
+		}
+	})
 }
+
 
 

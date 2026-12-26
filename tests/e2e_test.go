@@ -281,7 +281,7 @@ func TestPasteRaw(t *testing.T) {
 		h.assertHeader(resp, "Content-Disposition", "inline")
 	})
 
-	t.Run("image/svg+xml served as-is inline (not downgraded)", func(t *testing.T) {
+	t.Run("image/svg+xml served as text/plain inline by default", func(t *testing.T) {
 		svgContent := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><circle r="10"/></svg>`)
 		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
 			filename:    "icon.svg",
@@ -291,7 +291,7 @@ func TestPasteRaw(t *testing.T) {
 		resp := h.get(aliceSession, "/p/"+pr.ID+"/raw")
 		defer resp.Body.Close()
 		h.assertStatus(resp, http.StatusOK)
-		h.assertHeader(resp, "Content-Type", "image/svg+xml")
+		h.assertHeader(resp, "Content-Type", "text/plain; charset=utf-8")
 		h.assertHeader(resp, "Content-Disposition", "inline")
 		securityHeaders(t, resp)
 	})
@@ -886,10 +886,10 @@ func TestContentTypeDetection(t *testing.T) {
 			wantStoredType: "application/x-ruby", wantRawType: "text/plain", wantDisposition: "inline",
 		},
 		{
-			name: "svg stored and served inline as image/svg+xml",
+			name: "svg stored as image/svg+xml and served inline as text/plain by default",
 			filename: "icon.svg", content: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`),
 			uploadType: "image/svg+xml",
-			wantStoredType: "image/svg+xml", wantRawType: "image/svg+xml", wantDisposition: "inline",
+			wantStoredType: "image/svg+xml", wantRawType: "text/plain; charset=utf-8", wantDisposition: "inline",
 		},
 		{
 			name: "text file with octet-stream upload type gets sniffed as text/plain",

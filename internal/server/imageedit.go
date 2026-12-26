@@ -242,10 +242,10 @@ func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, user *
 		return
 	}
 	if disposition == "attachment" {
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'")
 	} else {
 		disposition = "inline"
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:")
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:; frame-ancestors 'none'")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")

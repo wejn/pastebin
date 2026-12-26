@@ -135,14 +135,33 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	srvErr := make(chan error, 1)
+	var sandboxSrv *http.Server
+	if cfg.SandboxListenAddr != "" {
+		sandboxSrv = &http.Server{
+			Addr:              cfg.SandboxListenAddr,
+			Handler:           srv.SandboxHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       60 * time.Second,
+			WriteTimeout:      120 * time.Second,
+			IdleTimeout:       120 * time.Second,
+		}
+	}
+
+	srvErr := make(chan error, 2)
 	go func() {
 		log.Printf("listening on %s", cfg.ListenAddr)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			srvErr <- err
 		}
-		close(srvErr)
 	}()
+	if sandboxSrv != nil {
+		go func() {
+			log.Printf("sandbox listening on %s", cfg.SandboxListenAddr)
+			if err := sandboxSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				srvErr <- err
+			}
+		}()
+	}
 
 	select {
 	case err := <-srvErr:
@@ -155,6 +174,11 @@ func main() {
 		defer cancel()
 		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("shutdown error: %v", err)
+		}
+		if sandboxSrv != nil {
+			if err := sandboxSrv.Shutdown(shutdownCtx); err != nil {
+				log.Printf("sandbox shutdown error: %v", err)
+			}
 		}
 	}
 }

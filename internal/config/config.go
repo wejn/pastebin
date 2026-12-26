@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -36,6 +37,8 @@ type User struct {
 type Config struct {
 	ListenAddr        string   `yaml:"listen_addr"`
 	BaseURL           string   `yaml:"base_url"`
+	SandboxBaseURL    string   `yaml:"sandbox_base_url"`
+	SandboxListenAddr string   `yaml:"sandbox_listen_addr"`
 	DatabasePath      string   `yaml:"database_path"`
 	UploadsDir        string   `yaml:"uploads_dir"`
 	MaxFileSize       int64    `yaml:"max_file_size"`
@@ -50,9 +53,9 @@ type Config struct {
 }
 
 // AllowRawInlineHTML reports whether HTML/XHTML/XML/SVG pastes are rendered inline
-// on /p/{id}/raw under a script-less CSP sandbox. Defaults to true.
+// on /p/{id}/raw under a script-less CSP sandbox. Defaults to false.
 func (c *Config) AllowRawInlineHTML() bool {
-	return c.RawInlineHTML == nil || *c.RawInlineHTML
+	return c.RawInlineHTML != nil && *c.RawInlineHTML
 }
 
 // SessionTTL returns the configured sliding session duration, defaulting to 7 days.
@@ -151,6 +154,21 @@ func Load(path string) (*Config, error) {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return nil, fmt.Errorf("base_url must be a valid http:// or https:// URL")
 		}
+	}
+	if cfg.SandboxBaseURL != "" {
+		su, err := url.Parse(cfg.SandboxBaseURL)
+		if err != nil || (su.Scheme != "http" && su.Scheme != "https") || su.Host == "" || su.RawQuery != "" || su.Fragment != "" {
+			return nil, fmt.Errorf("sandbox_base_url must be a valid http:// or https:// URL without query or fragment")
+		}
+		if cfg.BaseURL != "" {
+			bu, _ := url.Parse(cfg.BaseURL)
+			if canonicalOrigin(bu) == canonicalOrigin(su) {
+				return nil, fmt.Errorf("sandbox_base_url must use a different origin than base_url")
+			}
+		}
+	}
+	if cfg.SandboxListenAddr != "" && cfg.SandboxBaseURL == "" {
+		return nil, fmt.Errorf("sandbox_listen_addr requires sandbox_base_url")
 	}
 	if cfg.MaxFileSize < 0 {
 		return nil, fmt.Errorf("max_file_size must not be negative")
@@ -256,4 +274,21 @@ func (u *User) CheckPassword(password string) bool {
 		return false
 	}
 	return bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) == nil
+}
+
+func canonicalOrigin(u *url.URL) string {
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(strings.TrimSpace(u.Host))
+	if name, port, err := net.SplitHostPort(host); err == nil {
+		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+			if strings.Contains(name, ":") {
+				host = "[" + name + "]"
+			} else {
+				host = name
+			}
+		} else {
+			host = net.JoinHostPort(name, port)
+		}
+	}
+	return scheme + "://" + host
 }
