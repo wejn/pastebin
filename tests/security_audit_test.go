@@ -2402,3 +2402,78 @@ assert any(not (hd._context.verify_flags & ssl.VERIFY_X509_STRICT) for hd in mod
 		}
 	})
 }
+
+func TestSecurityAudit_Round5(t *testing.T) {
+	t.Run("GIF without Global Color Table uploads and views without panic", func(t *testing.T) {
+		h := newHarness(t)
+		// Valid 1x1 GIF89a with GCT flag = 0 and a 2-color Local Color Table.
+		localPaletteGIF := []byte{
+			'G', 'I', 'F', '8', '9', 'a',
+			0x01, 0x00, 0x01, 0x00, // 1x1
+			0x00, 0x00, 0x00,       // packed=0 (no GCT), bg=0, aspect=0
+			0x2c,                   // image separator
+			0x00, 0x00, 0x00, 0x00, // left=0, top=0
+			0x01, 0x00, 0x01, 0x00, // width=1, height=1
+			0x80,                   // local color table flag=1, size=0 (2 colors)
+			0xff, 0x00, 0x00,       // color 0: red
+			0x00, 0x00, 0x00,       // color 1: black
+			0x02,                   // LZW min code size
+			0x02, 0x44, 0x01,       // sub-block
+			0x00,                   // block terminator
+			0x3b,                   // trailer
+		}
+
+		rAPI, prAPI := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "local.gif", fileContent: localPaletteGIF, fileType: "image/gif", public: true,
+		})
+		h.assertStatus(rAPI, http.StatusOK)
+		vAPI := h.get(nil, "/p/"+prAPI.ID)
+		vAPI.Body.Close()
+		h.assertStatus(vAPI, http.StatusOK)
+
+		rInbox, prInbox := h.createPasteInbox(h.inboxToken, pasteOpts{
+			filename: "inbox-local.gif", fileContent: localPaletteGIF, fileType: "image/gif",
+		})
+		h.assertStatus(rInbox, http.StatusOK)
+		aliceSession := h.loginAs("alice")
+		vInbox := h.get(aliceSession, "/p/"+prInbox.ID)
+		vInbox.Body.Close()
+		h.assertStatus(vInbox, http.StatusOK)
+	})
+
+	t.Run("ZIP EOCD trailing byte and 0xFFFF dirSize ZIP64 trigger rejected", func(t *testing.T) {
+		h := newHarness(t)
+
+		// 25000 entries followed by 1 trailing byte after EOCD
+		trailing := make([]byte, 23)
+		copy(trailing[0:4], []byte("PK\x05\x06"))
+		binary.LittleEndian.PutUint16(trailing[8:10], 25000)
+		binary.LittleEndian.PutUint16(trailing[10:12], 25000)
+		_, zp1 := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "trailing.zip", fileContent: trailing, fileType: "application/zip", public: true,
+		})
+		r1 := h.get(nil, "/p/"+zp1.ID)
+		b1 := readBody(r1)
+		r1.Body.Close()
+		if !strings.Contains(b1, "too many entries") {
+			t.Errorf("EOCD with trailing byte bypassed limit: %s", truncate(b1, 200))
+		}
+
+		// totalEntries=1, dirSize=0xFFFF (Go archive/zip triggers ZIP64 on dirSize==0xFFFF)
+		zip64DirSize := make([]byte, 22)
+		copy(zip64DirSize[0:4], []byte("PK\x05\x06"))
+		binary.LittleEndian.PutUint16(zip64DirSize[8:10], 1)
+		binary.LittleEndian.PutUint16(zip64DirSize[10:12], 1)
+		binary.LittleEndian.PutUint32(zip64DirSize[12:16], 0xFFFF)
+		_, zp2 := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "zip64-dirsize.zip", fileContent: zip64DirSize, fileType: "application/zip", public: true,
+		})
+		r2 := h.get(nil, "/p/"+zp2.ID)
+		b2 := readBody(r2)
+		r2.Body.Close()
+		if !strings.Contains(b2, "too many entries") {
+			t.Errorf("dirSize=0xFFFF ZIP64 trigger bypassed limit: %s", truncate(b2, 200))
+		}
+	})
+}
+

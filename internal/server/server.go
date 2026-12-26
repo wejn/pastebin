@@ -666,6 +666,12 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 
 	var filePath, filename, contentType string
 	var fileSize int64
+	stored := false
+	defer func() {
+		if !stored && filePath != "" {
+			os.Remove(filePath)
+		}
+	}()
 
 	mf, mh, merr := r.FormFile("file")
 	bodyText := r.FormValue("body")
@@ -688,10 +694,10 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
 		}
+		filePath = dest
 		written, err := io.Copy(f, io.LimitReader(mf, s.cfg.MaxFileSize+1))
 		if err != nil {
 			f.Close()
-			os.Remove(dest)
 			if isMaxBytesError(err) {
 				jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
 				return
@@ -701,16 +707,13 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		if written > s.cfg.MaxFileSize {
 			f.Close()
-			os.Remove(dest)
 			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
 			return
 		}
 		if err := f.Close(); err != nil {
-			os.Remove(dest)
 			jsonErr(w, http.StatusInternalServerError, "cannot write file")
 			return
 		}
-		filePath = dest
 		filename = cleanName
 		contentType = resolveContentType(mh.Header.Get("Content-Type"), cleanName, dest)
 		fileSize = written
@@ -767,10 +770,10 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		p.ExpiresAt = time.Now().Add(time.Duration(ttlDays) * 24 * time.Hour)
 	}
 	if err := s.store.Create(p); err != nil {
-		os.Remove(filePath)
 		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
+	stored = true
 	base := s.baseURL(r)
 	jsonOK(w, map[string]string{"id": p.ID, "url": base + "/p/" + p.ID})
 }
@@ -818,6 +821,12 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 
 	var filePath, filename, contentType string
 	var fileSize int64
+	stored := false
+	defer func() {
+		if !stored && filePath != "" {
+			os.Remove(filePath)
+		}
+	}()
 
 	mf, mh, merr := r.FormFile("file")
 	bodyText := r.FormValue("body")
@@ -841,10 +850,10 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
 		}
+		filePath = dest
 		written, err := io.Copy(f, io.LimitReader(mf, s.cfg.MaxFileSize+1))
 		if err != nil {
 			f.Close()
-			os.Remove(dest)
 			if isMaxBytesError(err) {
 				jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
 				return
@@ -854,16 +863,13 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		if written > s.cfg.MaxFileSize {
 			f.Close()
-			os.Remove(dest)
 			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
 			return
 		}
 		if err := f.Close(); err != nil {
-			os.Remove(dest)
 			jsonErr(w, http.StatusInternalServerError, "cannot write file")
 			return
 		}
-		filePath = dest
 		filename = cleanName
 		contentType = resolveContentType(mh.Header.Get("Content-Type"), cleanName, dest)
 		fileSize = written
@@ -921,10 +927,10 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		p.ExpiresAt = time.Now().Add(time.Duration(ttlDays) * 24 * time.Hour)
 	}
 	if err := s.store.Create(p); err != nil {
-		os.Remove(filePath)
 		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
+	stored = true
 	base := s.baseURL(r)
 	jsonOK(w, map[string]string{"id": p.ID, "url": base + "/p/" + p.ID})
 }
@@ -3258,6 +3264,22 @@ const (
 // without parsing all entries into memory. Validates comment length so trailing
 // spoofed signatures inside ZIP comments are skipped, and rejects ZIP64 markers
 // or oversized Central Directories (which also defeats 16-bit entry wrap-around).
+func eocdExceeds(buf []byte, idx, limit int) bool {
+	totalEntries := binary.LittleEndian.Uint16(buf[idx+10 : idx+12])
+	dirSize := binary.LittleEndian.Uint32(buf[idx+12 : idx+16])
+	dirOffset := binary.LittleEndian.Uint32(buf[idx+16 : idx+20])
+	hasZIP64Loc := idx >= 20 &&
+		buf[idx-20] == 0x50 && buf[idx-19] == 0x4b &&
+		buf[idx-18] == 0x06 && buf[idx-17] == 0x07
+	return totalEntries == 0xFFFF ||
+		int(totalEntries) > limit ||
+		dirSize == 0xFFFF ||
+		dirSize == 0xFFFFFFFF ||
+		dirOffset == 0xFFFFFFFF ||
+		dirSize > maxZipCDBytes ||
+		hasZIP64Loc
+}
+
 func zipExceedsEntryLimit(path string, limit int) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -3277,27 +3299,46 @@ func zipExceedsEntryLimit(path string, limit int) bool {
 	if _, err := f.ReadAt(buf, st.Size()-searchLen); err != nil {
 		return false
 	}
-	idx := -1
+
+	// 1. Exact comment-length match across the whole EOCD search tail
+	// (defends against trailing spoofed EOCD signatures inside comments).
 	for i := len(buf) - 22; i >= 0; i-- {
 		if buf[i] == 0x50 && buf[i+1] == 0x4b && buf[i+2] == 0x05 && buf[i+3] == 0x06 {
 			commentLen := int(binary.LittleEndian.Uint16(buf[i+20 : i+22]))
 			if commentLen == len(buf)-(i+22) {
-				idx = i
+				if eocdExceeds(buf, i, limit) {
+					return true
+				}
 				break
 			}
 		}
 	}
-	if idx < 0 {
-		return false
+
+	// 2. Mirror archive/zip.readDirectoryEnd windows (1KB then 65KB),
+	// accepting commentLen <= remaining bytes in the window.
+	for _, wCap := range []int{1024, 65 * 1024} {
+		wLen := len(buf)
+		if wLen > wCap {
+			wLen = wCap
+		}
+		win := buf[len(buf)-wLen:]
+		for i := len(win) - 22; i >= 0; i-- {
+			if win[i] == 0x50 && win[i+1] == 0x4b && win[i+2] == 0x05 && win[i+3] == 0x06 {
+				commentLen := int(binary.LittleEndian.Uint16(win[i+20 : i+22]))
+				if commentLen > len(win)-(i+22) {
+					// Matches archive/zip.findSignatureInBlock returning -1.
+					break
+				}
+				off := len(buf) - wLen + i
+				return eocdExceeds(buf, off, limit)
+			}
+		}
+		if wLen == len(buf) {
+			break
+		}
 	}
-	totalEntries := binary.LittleEndian.Uint16(buf[idx+10 : idx+12])
-	dirSize := binary.LittleEndian.Uint32(buf[idx+12 : idx+16])
-	dirOffset := binary.LittleEndian.Uint32(buf[idx+16 : idx+20])
-	return totalEntries == 0xFFFF ||
-		int(totalEntries) > limit ||
-		dirSize == 0xFFFFFFFF ||
-		dirOffset == 0xFFFFFFFF ||
-		dirSize > maxZipCDBytes
+
+	return false
 }
 
 // zipListing returns an "unzip -l"-style directory listing for the ZIP file at path.
@@ -3499,7 +3540,13 @@ func colorModelName(m color.Model) string {
 	if m == nil {
 		return "Unknown"
 	}
+	if pal, ok := m.(color.Palette); ok && len(pal) == 0 {
+		return "Indexed"
+	}
 	pix := m.Convert(color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	if pix == nil {
+		return "Unknown"
+	}
 	switch pix.(type) {
 	case color.RGBA, color.NRGBA, color.RGBA64, color.NRGBA64:
 		return "RGBA"
