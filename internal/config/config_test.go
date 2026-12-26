@@ -514,3 +514,33 @@ func TestUserCheckPasswordRejectsOver72Bytes(t *testing.T) {
 		t.Errorf("expected 73-byte password sharing 72-byte prefix to be rejected")
 	}
 }
+
+func TestCheckFilePermissions(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte("secret_key: test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		mode os.FileMode
+		want string
+	}{
+		{0o644, "0644"},
+		{0o640, "0640"},
+	} {
+		if err := os.Chmod(p, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		warn := CheckFilePermissions(p)
+		if warn == "" || !strings.Contains(warn, tc.want) {
+			t.Errorf("mode %04o: CheckFilePermissions = %q, want warning containing %q", tc.mode, warn, tc.want)
+		}
+	}
+
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if warn := CheckFilePermissions(p); warn != "" {
+		t.Errorf("mode 0600: CheckFilePermissions = %q, want empty", warn)
+	}
+}

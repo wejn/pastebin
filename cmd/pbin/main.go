@@ -57,6 +57,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	if warn := config.CheckFilePermissions(cfgPath); warn != "" {
+		log.Printf("warning: %s", warn)
+	}
 
 	if err := os.MkdirAll(cfg.UploadsDir, 0700); err != nil {
 		log.Fatalf("uploads dir: %v", err)

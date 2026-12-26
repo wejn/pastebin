@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -327,4 +328,21 @@ func canonicalOrigin(u *url.URL) string {
 
 func canonicalHostname(u *url.URL) string {
 	return strings.ToLower(strings.TrimRight(u.Hostname(), "."))
+}
+
+// CheckFilePermissions returns a warning message if path is a regular file
+// readable/writable/executable by group or others (mode & 0077 != 0).
+func CheckFilePermissions(path string) string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	perm := fi.Mode().Perm()
+	if perm&0o077 != 0 {
+		return fmt.Sprintf("config file %q has permissive mode %04o; consider chmod 600 %q", path, perm, path)
+	}
+	return ""
 }
