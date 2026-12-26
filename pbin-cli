@@ -264,12 +264,17 @@ def api_request(method, url, token, body=None, content_type=None):
         with _OPENER.open(req, timeout=_HTTP_TIMEOUT) as resp:
             raw = resp.read()
             try:
-                return resp.status, json.loads(raw)
+                payload = json.loads(raw)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 return 0, {"error": f"invalid JSON response from server (HTTP {resp.status})"}
+            if not isinstance(payload, dict):
+                return 0, {"error": f"invalid JSON response from server (HTTP {resp.status})"}
+            return resp.status, payload
     except urllib.error.HTTPError as e:
         try:
             payload = json.loads(e.read())
+            if not isinstance(payload, dict):
+                payload = {"error": e.reason}
         except Exception:
             payload = {"error": e.reason}
         return e.code, payload
@@ -288,12 +293,17 @@ def api_request_noauth(method, url, body=None, content_type=None):
         with _OPENER.open(req, timeout=_HTTP_TIMEOUT) as resp:
             raw = resp.read()
             try:
-                return resp.status, json.loads(raw)
+                payload = json.loads(raw)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 return 0, {"error": f"invalid JSON response from server (HTTP {resp.status})"}
+            if not isinstance(payload, dict):
+                return 0, {"error": f"invalid JSON response from server (HTTP {resp.status})"}
+            return resp.status, payload
     except urllib.error.HTTPError as e:
         try:
             payload = json.loads(e.read())
+            if not isinstance(payload, dict):
+                payload = {"error": e.reason}
         except Exception:
             payload = {"error": e.reason}
         return e.code, payload
@@ -367,6 +377,8 @@ def cmd_create(args, url, token):
         path = Path(args.file)
         if not path.exists():
             die(f"file not found: {args.file}")
+        if not path.is_file():
+            die(f"not a regular file: {args.file}")
         data = path.read_bytes()
         name = args.filename or path.name
         ct_part = guess_content_type(name, data)
@@ -407,6 +419,8 @@ def cmd_inbox(args, url, inbox_token):
         path = Path(args.file)
         if not path.exists():
             die(f"file not found: {args.file}")
+        if not path.is_file():
+            die(f"not a regular file: {args.file}")
         data = path.read_bytes()
         name = args.filename or path.name
         ct_part = guess_content_type(name, data)
@@ -448,6 +462,8 @@ def cmd_edit(args, url, token):
         path = Path(args.file)
         if not path.exists():
             die(f"file not found: {args.file}")
+        if not path.is_file():
+            die(f"not a regular file: {args.file}")
         try:
             fields["body"] = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
@@ -481,7 +497,7 @@ def cmd_edit(args, url, token):
                 suffix = ext
 
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
-        with tempfile.NamedTemporaryFile(mode="w+", suffix=suffix, encoding="utf-8", delete=False) as tf:
+        with tempfile.NamedTemporaryFile(mode="w+", suffix=suffix, encoding="utf-8", newline="", delete=False) as tf:
             tf.write(original)
             tmp_path = tf.name
         try:
@@ -490,7 +506,8 @@ def cmd_edit(args, url, token):
             rc = subprocess.call(cmd)
             if rc != 0:
                 die(f"editor exited with status {rc}")
-            edited = Path(tmp_path).read_text(encoding="utf-8")
+            with open(tmp_path, encoding="utf-8", newline="") as ef:
+                edited = ef.read()
         finally:
             try:
                 os.unlink(tmp_path)

@@ -2864,7 +2864,60 @@ func TestSecurityAudit_Round5(t *testing.T) {
 			t.Errorf("expected 'No newline at end of file' marker in diff HTML")
 		}
 	})
+
+	t.Run("pbin-cli preserves CRLF in interactive edit and rejects directories cleanly", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		cliPath, err := filepath.Abs("../pbin-cli")
+		if err != nil {
+			t.Fatalf("abs pbin-cli: %v", err)
+		}
+		h := newHarness(t)
+
+		// CRLF paste + interactive edit with EDITOR=true must report unchanged and create 0 revisions.
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "line1\r\nline2\r\n"})
+		cmdEdit := exec.Command("python3", "-c", fmt.Sprintf(`
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("pbin_cli", %q)
+spec = importlib.util.spec_from_loader("pbin_cli", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+os.environ["VISUAL"] = ""
+os.environ["EDITOR"] = "true"
+sys.stdin = type("FakeTTY", (), {"isatty": lambda self: True})()
+class Args:
+    id = %q
+    file = None
+    title = None
+    filename = None
+mod.cmd_edit(Args(), %q, %q)
+`, cliPath, pr.ID, h.srv.URL, h.aliceToken))
+		out, err := cmdEdit.CombinedOutput()
+		if err != nil {
+			t.Fatalf("pbin-cli interactive edit failed: %v\n%s", err, string(out))
+		}
+		if !strings.Contains(string(out), "unchanged") {
+			t.Errorf("expected unchanged for CRLF no-op edit, got: %q", string(out))
+		}
+		if cnt, _ := h.st.CountRevisions(pr.ID); cnt != 0 {
+			t.Errorf("expected 0 revisions after CRLF no-op edit, got %d", cnt)
+		}
+
+		// Passing a directory exits non-zero with clean pbin: message and no traceback.
+		dir := t.TempDir()
+		cmdDir := exec.Command("python3", cliPath, dir)
+		cmdDir.Env = append(os.Environ(), "PBIN_URL="+h.srv.URL, "PBIN_TOKEN="+h.aliceToken)
+		dirOut, dirErr := cmdDir.CombinedOutput()
+		if dirErr == nil {
+			t.Fatalf("expected non-zero exit when passing directory to pbin-cli, got output: %s", string(dirOut))
+		}
+		if !strings.Contains(string(dirOut), "pbin: not a regular file:") || strings.Contains(string(dirOut), "Traceback") {
+			t.Errorf("unexpected directory error output: %s", string(dirOut))
+		}
+	})
 }
+
 
 
 
