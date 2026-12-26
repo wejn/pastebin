@@ -11,8 +11,10 @@ uploads_dir: "/data/uploads"
 max_file_size: 26214400    # 25 MB
 session_ttl_days: 7        # sliding session TTL in days (default 7)
 session_max_age_days: 30   # absolute max session lifetime in days (default 30)
-inbox_max_per_minute: 30   # max uploads per IP per minute to /inbox (default 30)
-max_revisions: 50          # max archived revisions kept per paste (default 50)
+inbox_max_per_minute: 30          # max uploads per IP per minute to /inbox (default 30)
+inbox_max_per_token_per_day: 200  # max uploads per inbox token per 24h across all IPs (default 200)
+min_free_disk_mb: 100             # pause writes below this much free space on uploads_dir (default 100, 0 = disable)
+max_revisions: 50                 # max archived revisions kept per paste (default 50)
 # Serve HTML/XHTML/XML/SVG inline on /p/{id}/raw under a script-less CSP sandbox.
 # Default false (normalizes to text/plain; charset=utf-8). Setting true without
 # sandbox_base_url allows <meta http-equiv="refresh"> redirects and viewer IP leaks

@@ -65,6 +65,8 @@ max_file_size: 26214400                 # bytes, default 25 MB
 session_ttl_days: 7                     # sliding session TTL in days, default 7
 session_max_age_days: 30                # absolute max session lifetime in days, default 30
 inbox_max_per_minute: 30                # max uploads per IP per minute to /inbox, default 30
+inbox_max_per_token_per_day: 200        # max uploads per inbox token per 24h across all IPs, default 200
+min_free_disk_mb: 100                   # pause writes below this free space on uploads_dir (0 = disable), default 100
 max_revisions: 50                       # max archived revisions kept per paste, default 50
 raw_inline_html: false                  # serve HTML/XHTML/XML/SVG inline on /raw (default false = text/plain)
 trusted_proxies: []                     # CIDRs/IPs allowed to set X-Real-IP / X-Forwarded-Proto (loopback always trusted)
@@ -95,6 +97,8 @@ Config-file `token` and `inbox_token` are convenience seeds — inserted into th
 | `session_ttl_days` | 7 | sliding session cookie lifetime in days |
 | `session_max_age_days` | 30 | absolute maximum session lifetime in days |
 | `inbox_max_per_minute` | 30 | rate limit per IP for unauthenticated `/inbox` uploads |
+| `inbox_max_per_token_per_day` | 200 | rate limit per inbox token per 24 hours across all IPs |
+| `min_free_disk_mb` | 100 | minimum free space (MB) required on `uploads_dir` before accepting writes (`0` disables) |
 | `max_revisions` | 50 | maximum archived revisions retained per paste |
 | `raw_inline_html` | `false` | `false` normalizes HTML/XHTML/XML/SVG/`text/xsl` on `/raw` to `text/plain; charset=utf-8`; `true` serves inline under a script-less CSP sandbox (see Security caveats) |
 | `trusted_proxies` | `[]` | CIDRs/IPs trusted for proxy headers (add Docker bridge subnet if proxying from host nginx) |
@@ -126,7 +130,7 @@ Edit a text-based paste in place, or rename (`title` and/or `filename`) any past
 
 | Field | Type | Notes |
 |---|---|---|
-| `body` | string | Updated text content (text pastes only; must be printable text, within `max_file_size`) |
+| `body` | string | Updated text content (text pastes only; must be printable text, capped at `min(max_file_size, 2 MB)`; metadata-only renames still work on larger pastes) |
 | `title` | string | Optional updated title |
 | `filename` | string | Optional updated filename/extension (e.g. `notes.md` or `photo.png`) |
 
