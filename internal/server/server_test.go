@@ -172,3 +172,20 @@ func TestRenderAndEditSemaphoreContention(t *testing.T) {
 		t.Errorf("PUT apiUpdate after releasing uploadSem status=%d, want 200", recOK.Code)
 	}
 }
+
+func TestFormatContentDispositionAndExtractLeadingURL(t *testing.T) {
+	got := formatContentDisposition("attachment", "foo\tbar\x1bbaz\x7f.txt")
+	want := `attachment; filename="foobarbaz.txt"`
+	if got != want {
+		t.Errorf("formatContentDisposition = %q, want %q", got, want)
+	}
+
+	for _, bad := range []string{"http://", "https://", "http:// not-a-host", "https:///only-path"} {
+		if u, _, ok := extractLeadingURL(bad); ok {
+			t.Errorf("extractLeadingURL(%q) unexpectedly accepted %q", bad, u)
+		}
+	}
+	if u, rest, ok := extractLeadingURL("https://example.com/path trailing"); !ok || u != "https://example.com/path" || rest != " trailing" {
+		t.Errorf("extractLeadingURL valid got (%q, %q, %v)", u, rest, ok)
+	}
+}

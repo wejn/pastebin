@@ -97,7 +97,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	csrf := http.NewCrossOriginProtection()
 	if cfg.BaseURL != "" {
 		if u, err := url.Parse(cfg.BaseURL); err == nil && u.Scheme != "" && u.Host != "" {
-			_ = csrf.AddTrustedOrigin(u.Scheme + "://" + u.Host)
+			_ = csrf.AddTrustedOrigin(strings.ToLower(u.Scheme) + "://" + canonicalOriginHost(u.Scheme, u.Host))
 		}
 	}
 	bcryptSlots := runtime.NumCPU()
@@ -378,7 +378,7 @@ func redactRequestURI(decodedPath, rawURI string) string {
 
 func formatContentDisposition(dispType, name string) string {
 	clean := strings.Map(func(r rune) rune {
-		if r == '\r' || r == '\n' || r == 0 {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
 			return -1
 		}
 		return r
@@ -1217,13 +1217,14 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 
 		newRev, err := s.store.Update(id, user.Username, user.IsAdmin, store.UpdateParams{
-			Title:        newTitle,
-			Filename:     newFilename,
-			ContentType:  paste.ContentType.String,
-			FileSize:     paste.FileSize.Int64,
-			Body:         nil,
-			EditedBy:     user.Username,
-			SaveRevision: false,
+			Title:            newTitle,
+			Filename:         newFilename,
+			ContentType:      paste.ContentType.String,
+			FileSize:         paste.FileSize.Int64,
+			Body:             nil,
+			EditedBy:         user.Username,
+			SaveRevision:     false,
+			PreserveFileSize: !paste.FilePath.Valid && !paste.FileSize.Valid,
 		})
 		if err != nil {
 			s.writeStoreErrJSON(w, err)
@@ -2105,6 +2106,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 			serveCT = "text/plain; charset=utf-8"
 		} else if isInlineMarkupType(base) {
 			if s.cfg.AllowRawInlineHTML() {
+				serveCT = base + "; charset=utf-8"
 				w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 			} else {
 				serveCT = "text/plain; charset=utf-8"
@@ -2613,7 +2615,7 @@ const (
 
 // extractLeadingURL returns the leading whitespace-delimited http:// or https://
 // URL token and any remaining suffix from s (up to maxLinkifyURLLen bytes).
-func extractLeadingURL(s string) (url, suffix string, ok bool) {
+func extractLeadingURL(s string) (foundURL, suffix string, ok bool) {
 	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
 		return "", "", false
 	}
@@ -2624,6 +2626,10 @@ func extractLeadingURL(s string) (url, suffix string, ok bool) {
 		u, rest = s[:i], s[i:]
 	}
 	if len(u) > maxLinkifyURLLen {
+		return "", "", false
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
 		return "", "", false
 	}
 	return u, rest, true
@@ -2662,6 +2668,9 @@ func enrichAdminRows(pastes []store.PasteRow) []adminPasteRow {
 // linkify it as a URL (plain text, not image/zip/binary/syntax-highlighted code).
 func detectPasteRowURL(p store.PasteRow) string {
 	if p.FilePath.Valid {
+		if p.FileSize.Valid && p.FileSize.Int64 > maxInlineRenderBytes {
+			return ""
+		}
 		ct := ""
 		if p.ContentType.Valid {
 			ct = p.ContentType.String
@@ -3485,14 +3494,9 @@ func resolveContentType(ct, filename, filePath string) string {
 	if ct != "" {
 		if mt, params, err := mime.ParseMediaType(ct); err == nil && mt != "" {
 			mediaType = strings.ToLower(strings.TrimSpace(mt))
-			if cs := strings.TrimSpace(params["charset"]); cs != "" {
-				// Allow only simple charset tokens (avoid header injection / weird params).
-				ok := len(cs) <= 32
-				for i := 0; i < len(cs) && ok; i++ {
-					c := cs[i]
-					ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
-				}
-				if ok {
+			if cs := strings.ToLower(strings.TrimSpace(params["charset"])); cs != "" {
+				switch cs {
+				case "utf-8", "us-ascii", "iso-8859-1", "windows-1252":
 					charset = cs
 				}
 			}

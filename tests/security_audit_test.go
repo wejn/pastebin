@@ -5004,4 +5004,230 @@ func TestSecurityAudit_Round13(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("raw_inline_html and text/plain normalize untrusted charsets", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "cs.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, err := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		tok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		on := true
+		cfg := &config.Config{
+			DatabasePath:  dbPath,
+			UploadsDir:    filepath.Join(dir, "uploads"),
+			MaxFileSize:   1 << 20,
+			RawInlineHTML: &on,
+			SecretKey:     "test-secret-key-32-bytes-minimum!",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		t.Cleanup(hs.Close)
+
+		uploadCT := func(name, ct, body string) string {
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			mw.WriteField("public", "true")
+			hdr := make(textproto.MIMEHeader)
+			hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, name))
+			hdr.Set("Content-Type", ct)
+			fw, _ := mw.CreatePart(hdr)
+			fw.Write([]byte(body))
+			mw.Close()
+			req, _ := http.NewRequest("POST", hs.URL+"/api/paste", &buf)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			req.Header.Set("Authorization", "Bearer "+tok.Value)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pr pasteResp
+			json.NewDecoder(resp.Body).Decode(&pr)
+			resp.Body.Close()
+			return pr.ID
+		}
+
+		htmlID := uploadCT("x.html", "text/html; charset=utf-7", "<p>hi</p>")
+		rHTML, err := http.Get(hs.URL + "/p/" + htmlID + "/raw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rHTML.Body.Close()
+		if got := rHTML.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
+			t.Errorf("raw_inline_html Content-Type = %q, want text/html; charset=utf-8", got)
+		}
+
+		txtID := uploadCT("x.txt", "text/plain; charset=utf-7", "plain")
+		rTxt, err := http.Get(hs.URL + "/p/" + txtID + "/raw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rTxt.Body.Close()
+		if got := rTxt.Header.Get("Content-Type"); strings.Contains(strings.ToLower(got), "utf-7") {
+			t.Errorf("text/plain reflected untrusted charset: %q", got)
+		}
+	})
+
+	t.Run("CSRF trusted origin normalizes BaseURL case and default port", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "csrf.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, err := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			BaseURL:      "HTTPS://PASTE.EXAMPLE.COM:443",
+			DatabasePath: dbPath,
+			UploadsDir:   filepath.Join(dir, "uploads"),
+			MaxFileSize:  1 << 20,
+			SecretKey:    "test-secret-key-32-bytes-minimum!",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+
+		req := httptest.NewRequest("POST", "https://paste.example.com/admin/login", strings.NewReader("username=alice&password=alicepw"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "https://paste.example.com")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusFound {
+			t.Errorf("normalized BaseURL CSRF check status=%d, want 302", rec.Code)
+		}
+	})
+
+	t.Run("admin does not linkify >2MB URL paste and legacy binary rename preserves NULL file_size", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "bigurl.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, err := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		tok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			DatabasePath: dbPath,
+			UploadsDir:   filepath.Join(dir, "uploads"),
+			MaxFileSize:  3 << 20,
+			SecretKey:    "test-secret-key-32-bytes-minimum!",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		t.Cleanup(hs.Close)
+
+		// >2MB plain text paste starting with a URL.
+		bigPath := filepath.Join(dir, "big.txt")
+		bigData := append([]byte("https://big.example/link "), bytes.Repeat([]byte("a"), 2*1024*1024+100)...)
+		if err := os.WriteFile(bigPath, bigData, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Create(store.CreateParams{
+			ID:          "bigurl1234",
+			Owner:       "alice",
+			Filename:    "big.txt",
+			ContentType: "text/plain; charset=utf-8",
+			FilePath:    bigPath,
+			FileSize:    int64(len(bigData)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Legacy binary body-column paste (FilePath empty, FileSize 0 -> NULL in DB).
+		if err := st.Create(store.CreateParams{
+			ID:    "legbin1234",
+			Owner: "alice",
+			Body:  "abc\x00def",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Log in and inspect /admin.
+		jar := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		lresp, err := jar.PostForm(hs.URL+"/admin/login", url.Values{"username": {"alice"}, "password": {"alicepw"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ck := findCookie(lresp, auth.CookieName)
+		lresp.Body.Close()
+
+		areq, _ := http.NewRequest("GET", hs.URL+"/admin", nil)
+		areq.AddCookie(ck)
+		aresp, err := http.DefaultClient.Do(areq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		adminHTML := readBody(aresp)
+		aresp.Body.Close()
+		if strings.Contains(adminHTML, "https://big.example/link") {
+			t.Errorf("/admin should not linkify >2MB paste URL")
+		}
+
+		// Rename legacy binary body paste -> file_size remains NULL.
+		rreq, _ := http.NewRequest("PUT", hs.URL+"/api/paste/legbin1234", strings.NewReader("title=renamed-bin"))
+		rreq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rreq.Header.Set("Authorization", "Bearer "+tok.Value)
+		rresp, err := http.DefaultClient.Do(rreq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rresp.Body.Close()
+		if rresp.StatusCode != http.StatusOK {
+			t.Fatalf("rename legacy binary status=%d, want 200", rresp.StatusCode)
+		}
+		got, err := st.GetAdmin("legbin1234")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.FileSize.Valid {
+			t.Errorf("legacy binary rename set file_size=%d, want NULL", got.FileSize.Int64)
+		}
+	})
 }

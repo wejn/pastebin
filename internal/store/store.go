@@ -628,6 +628,8 @@ type UpdateParams struct {
 	// PrunedFiles, when non-nil, receives on-disk archive paths of pruned revisions
 	// so the caller can remove them after commit.
 	PrunedFiles *[]string
+	// PreserveFileSize, when Body is nil, keeps the existing file_size column intact.
+	PreserveFileSize bool
 }
 
 // Update updates a paste's metadata (and body for legacy rows), optionally
@@ -748,6 +750,14 @@ func (s *Store) Update(id, requester string, isAdmin bool, params UpdateParams) 
 			WHERE id=?`,
 			nullStr(params.Title), *params.Body, nullStr(params.Filename), nullStr(params.ContentType),
 			nullInt(params.FileSize), now, params.EditedBy, id,
+		)
+	} else if params.PreserveFileSize {
+		_, err = tx.Exec(`
+			UPDATE pastes
+			SET title=?, filename=?, content_type=?, updated_at=?, updated_by=?
+			WHERE id=?`,
+			nullStr(params.Title), nullStr(params.Filename), nullStr(params.ContentType),
+			now, params.EditedBy, id,
 		)
 	} else {
 		_, err = tx.Exec(`
