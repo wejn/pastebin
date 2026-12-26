@@ -1967,4 +1967,158 @@ func TestSecurityAudit_Round4(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("multi-header XFF uses rightmost proxy-appended IP", func(t *testing.T) {
+		h := newHarness(t)
+		// Exhaust inboxFailLimiter for real IP 203.0.113.55 while rotating spoofed first XFF header.
+		for i := 0; i < 30; i++ {
+			req, _ := http.NewRequest("GET", h.url("/inbox/nonexistent-token-xff"), nil)
+			req.Header.Add("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", i+1))
+			req.Header.Add("X-Forwarded-For", "203.0.113.55")
+			r, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+			if r.StatusCode != http.StatusNotFound {
+				t.Fatalf("attempt %d: status = %d, want 404", i+1, r.StatusCode)
+			}
+		}
+		req429, _ := http.NewRequest("GET", h.url("/inbox/nonexistent-token-xff"), nil)
+		req429.Header.Add("X-Forwarded-For", "198.51.100.250")
+		req429.Header.Add("X-Forwarded-For", "203.0.113.55")
+		r429, err := http.DefaultClient.Do(req429)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r429.Body.Close()
+		h.assertStatus(r429, http.StatusTooManyRequests)
+	})
+
+	t.Run("ZIP comment-spoofed EOCD and oversized Central Directory rejected", func(t *testing.T) {
+		h := newHarness(t)
+		// Real EOCD declares 25000 entries, followed by a 23-byte comment containing a fake EOCD declaring 1 entry
+		// (inner commentLen=0 does not match remaining 1 byte, so bytes.LastIndex would be fooled).
+		fakeComment := make([]byte, 23)
+		copy(fakeComment[0:4], []byte("PK\x05\x06"))
+		binary.LittleEndian.PutUint16(fakeComment[8:10], 1)
+		binary.LittleEndian.PutUint16(fakeComment[10:12], 1)
+		eocdSpoof := make([]byte, 22+len(fakeComment))
+		copy(eocdSpoof[0:4], []byte("PK\x05\x06"))
+		binary.LittleEndian.PutUint16(eocdSpoof[8:10], 25000)
+		binary.LittleEndian.PutUint16(eocdSpoof[10:12], 25000)
+		binary.LittleEndian.PutUint16(eocdSpoof[20:22], uint16(len(fakeComment)))
+		copy(eocdSpoof[22:], fakeComment)
+
+		_, zp1 := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "comment-spoof.zip", fileContent: eocdSpoof, fileType: "application/zip", public: true,
+		})
+		r1 := h.get(nil, "/p/"+zp1.ID)
+		b1 := readBody(r1)
+		r1.Body.Close()
+		if !strings.Contains(b1, "too many entries") {
+			t.Errorf("comment-spoofed EOCD bypassed limit: %s", truncate(b1, 200))
+		}
+
+		// EOCD with wrapped entry count=1 but dirSize > 2MB
+		eocdBigCD := make([]byte, 22)
+		copy(eocdBigCD[0:4], []byte("PK\x05\x06"))
+		binary.LittleEndian.PutUint16(eocdBigCD[8:10], 1)
+		binary.LittleEndian.PutUint16(eocdBigCD[10:12], 1)
+		binary.LittleEndian.PutUint32(eocdBigCD[12:16], 3*1024*1024)
+		_, zp2 := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "big-cd.zip", fileContent: eocdBigCD, fileType: "application/zip", public: true,
+		})
+		r2 := h.get(nil, "/p/"+zp2.ID)
+		b2 := readBody(r2)
+		r2.Body.Close()
+		if !strings.Contains(b2, "too many entries") {
+			t.Errorf("oversized Central Directory bypassed limit: %s", truncate(b2, 200))
+		}
+	})
+
+	t.Run("corrupt PNG header as text/plain and >8KB prefix + NUL downgraded to octet-stream", func(t *testing.T) {
+		h := newHarness(t)
+		corruptPNG := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRnot-valid-png")
+		_, p1 := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "fake.txt", fileContent: corruptPNG, fileType: "text/plain",
+		})
+		row1, err := h.st.GetAdmin(p1.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row1.ContentType.String != "application/octet-stream" {
+			t.Errorf("corrupt PNG uploaded as text/plain got ct=%q, want application/octet-stream", row1.ContentType.String)
+		}
+
+		// >8KB printable ASCII followed by a NUL byte
+		lateNUL := append(bytes.Repeat([]byte("A"), 10*1024), 0x00, 'B', 'C')
+		_, p2 := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "late.txt", fileContent: lateNUL, fileType: "text/plain",
+		})
+		row2, err := h.st.GetAdmin(p2.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row2.ContentType.String != "application/octet-stream" {
+			t.Errorf("file with NUL after 8KB got ct=%q, want application/octet-stream", row2.ContentType.String)
+		}
+	})
+
+	t.Run("password change current_password brute force and invalid inbox POST throttled", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		for i := 0; i < 10; i++ {
+			r := h.postForm(aliceSession, "/admin/users/alice/password", "current_password=wrong&new_password=newvalidpw1&confirm_password=newvalidpw1")
+			r.Body.Close()
+			if r.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("attempt %d: got %d, want 422", i+1, r.StatusCode)
+			}
+		}
+		r429 := h.postForm(aliceSession, "/admin/users/alice/password", "current_password=alicepw&new_password=newvalidpw1&confirm_password=newvalidpw1")
+		r429.Body.Close()
+		h.assertStatus(r429, http.StatusTooManyRequests)
+
+		// Invalid inbox POST attempts throttled by inboxFailLimiter even when inbox_max_per_minute is high
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "inb.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		cfg := &config.Config{
+			DatabasePath:      dbPath,
+			UploadsDir:        filepath.Join(dir, "uploads"),
+			MaxFileSize:       1 << 20,
+			InboxMaxPerMinute: 1000,
+			SecretKey:         "test-secret-key-32-bytes-minimum!",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		t.Cleanup(hs.Close)
+
+		var lastStatus int
+		for i := 0; i < 31; i++ {
+			req, _ := http.NewRequest("POST", hs.URL+"/inbox/bad-token-xyz", strings.NewReader("body=hi"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Forwarded-For", "203.0.113.77")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lastStatus = resp.StatusCode
+			resp.Body.Close()
+		}
+		if lastStatus != http.StatusTooManyRequests {
+			t.Errorf("31st invalid inbox POST status = %d, want 429", lastStatus)
+		}
+	})
 }

@@ -2,7 +2,6 @@ package server
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -67,14 +66,15 @@ type Server struct {
 	mux               *http.ServeMux
 	csrf              *http.CrossOriginProtection
 	trustedProxies    []netip.Prefix
-	loginLimiter      *rateLimiter
-	loginUserLimiter  *rateLimiter
-	inboxLimiter      *rateLimiter
-	inboxFailLimiter  *rateLimiter
-	bearerFailLimiter *rateLimiter
-	pasteLocks        [64]sync.Mutex
-	tmpls             *template.Template
-	logger            *log.Logger
+	loginLimiter          *rateLimiter
+	loginUserLimiter      *rateLimiter
+	passwordChangeLimiter *rateLimiter
+	inboxLimiter          *rateLimiter
+	inboxFailLimiter      *rateLimiter
+	bearerFailLimiter     *rateLimiter
+	pasteLocks            [64]sync.Mutex
+	tmpls                 *template.Template
+	logger                *log.Logger
 }
 
 func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.UserStore) (*Server, error) {
@@ -89,19 +89,20 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		}
 	}
 	s := &Server{
-		cfg:               cfg,
-		store:             st,
-		tokens:            ts,
-		users:             us,
-		mux:               http.NewServeMux(),
-		csrf:              csrf,
-		trustedProxies:    trusted,
-		loginLimiter:      newRateLimiter(20, time.Minute, 4096),
-		loginUserLimiter:  newRateLimiter(10, time.Minute, 4096),
-		inboxLimiter:      newRateLimiter(cfg.InboxRateLimit(), time.Minute, 4096),
-		inboxFailLimiter:  newRateLimiter(30, time.Minute, 4096),
-		bearerFailLimiter: newRateLimiter(30, time.Minute, 4096),
-		logger:            log.Default(),
+		cfg:                   cfg,
+		store:                 st,
+		tokens:                ts,
+		users:                 us,
+		mux:                   http.NewServeMux(),
+		csrf:                  csrf,
+		trustedProxies:        trusted,
+		loginLimiter:          newRateLimiter(20, time.Minute, 4096),
+		loginUserLimiter:      newRateLimiter(10, time.Minute, 4096),
+		passwordChangeLimiter: newRateLimiter(10, time.Minute, 4096),
+		inboxLimiter:          newRateLimiter(cfg.InboxRateLimit(), time.Minute, 4096),
+		inboxFailLimiter:      newRateLimiter(30, time.Minute, 4096),
+		bearerFailLimiter:     newRateLimiter(30, time.Minute, 4096),
+		logger:                log.Default(),
 	}
 
 	tmpls, err := template.New("").Funcs(template.FuncMap{
@@ -410,13 +411,28 @@ func (s *Server) isTrustedProxy(remoteAddr string) bool {
 	return false
 }
 
+// lastForwardedProto returns the rightmost non-empty comma-delimited token
+// from all X-Forwarded-Proto header lines.
+func lastForwardedProto(r *http.Request) string {
+	vals := r.Header.Values("X-Forwarded-Proto")
+	for i := len(vals) - 1; i >= 0; i-- {
+		parts := strings.Split(vals[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			if p := strings.TrimSpace(parts[j]); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 // isSecureRequest reports whether the request arrived over HTTPS (directly, via config,
 // or via X-Forwarded-Proto from a trusted proxy).
 func (s *Server) isSecureRequest(r *http.Request) bool {
 	if strings.HasPrefix(strings.ToLower(s.cfg.BaseURL), "https://") || r.TLS != nil {
 		return true
 	}
-	return s.isTrustedProxy(r.RemoteAddr) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return s.isTrustedProxy(r.RemoteAddr) && strings.EqualFold(lastForwardedProto(r), "https")
 }
 
 // resolveUser returns the authenticated user from a Bearer token or session cookie.
@@ -590,18 +606,25 @@ func parseFormOrMultipart(r *http.Request, maxMem int64) error {
 }
 
 func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
-	if !s.inboxLimiter.allow(rateLimitKey(s.clientIP(r))) {
+	ipKey := rateLimitKey(s.clientIP(r))
+	if !s.inboxFailLimiter.check(ipKey) {
+		jsonErr(w, http.StatusTooManyRequests, "too many attempts, try again later")
+		return
+	}
+	if !s.inboxLimiter.allow(ipKey) {
 		jsonErr(w, http.StatusTooManyRequests, "too many inbox uploads, try again later")
 		return
 	}
 	raw := r.PathValue("token")
 	tok, err := s.tokens.Lookup(raw)
 	if err != nil || tok.Kind != store.TokenKindInbox {
+		s.inboxFailLimiter.record(ipKey)
 		jsonErr(w, http.StatusUnauthorized, "invalid inbox token")
 		return
 	}
 	owner := tok.Owner
 	if u, err := s.users.Get(owner); err != nil || u.Disabled {
+		s.inboxFailLimiter.record(ipKey)
 		jsonErr(w, http.StatusUnauthorized, "invalid inbox token")
 		return
 	}
@@ -2071,14 +2094,16 @@ func (s *Server) clientIP(r *http.Request) string {
 		host = r.RemoteAddr
 	}
 	if s.isTrustedProxy(r.RemoteAddr) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			for i := len(parts) - 1; i >= 0; i-- {
-				cand := strings.TrimSpace(parts[i])
-				if addr, err := netip.ParseAddr(cand); err == nil {
-					addr = addr.Unmap()
-					if !s.isTrustedProxy(addr.String()) {
-						return addr.String()
+		if xffVals := r.Header.Values("X-Forwarded-For"); len(xffVals) > 0 {
+			for h := len(xffVals) - 1; h >= 0; h-- {
+				parts := strings.Split(xffVals[h], ",")
+				for i := len(parts) - 1; i >= 0; i-- {
+					cand := strings.TrimSpace(parts[i])
+					if addr, err := netip.ParseAddr(cand); err == nil {
+						addr = addr.Unmap()
+						if !s.isTrustedProxy(addr.String()) {
+							return addr.String()
+						}
 					}
 				}
 			}
@@ -2114,7 +2139,11 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 	username := r.FormValue("username")
 	password := r.FormValue("password")
 
-	userIPKey := strings.ToLower(username) + "|" + ipKey
+	rateUser := strings.ToLower(username)
+	if !config.ValidUsername(username) {
+		rateUser = "<invalid>"
+	}
+	userIPKey := rateUser + "|" + ipKey
 	if username != "" && !s.loginUserLimiter.check(userIPKey) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -2740,8 +2769,14 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 
 	// Anyone changing their own password (including admins) must verify current_password.
 	if target == user.Username {
+		pwKey := strings.ToLower(user.Username) + "|" + rateLimitKey(s.clientIP(r))
+		if !s.passwordChangeLimiter.check(pwKey) {
+			http.Error(w, "too many password change attempts, try again later", http.StatusTooManyRequests)
+			return
+		}
 		current := r.FormValue("current_password")
 		if !user.CheckPassword(current) {
+			s.passwordChangeLimiter.record(pwKey)
 			s.renderUsersOrProfile(w, r, user, target, "current password is incorrect")
 			return
 		}
@@ -2918,7 +2953,7 @@ func (s *Server) baseURL(r *http.Request) string {
 		return strings.TrimRight(s.cfg.BaseURL, "/")
 	}
 	scheme := "http"
-	if r.TLS != nil || (s.isTrustedProxy(r.RemoteAddr) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
+	if r.TLS != nil || (s.isTrustedProxy(r.RemoteAddr) && strings.EqualFold(lastForwardedProto(r), "https")) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
@@ -2946,6 +2981,55 @@ func isPrintableText(s string) bool {
 	return float64(nonPrintable)/float64(len(s)) < 0.05
 }
 
+// isFilePrintableText streams the entire file in 32 KB chunks, captures up to
+// the first 512 bytes for MIME sniffing, and reports whether the whole file
+// looks like printable text (no NUL bytes, <5% non-printable control bytes).
+func isFilePrintableText(filePath string) (total int64, head []byte, printable bool) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return 0, nil, true
+	}
+	defer f.Close()
+
+	var chunk [32 * 1024]byte
+	var nonPrintable int64
+	hasNUL := false
+	for {
+		nr, rerr := f.Read(chunk[:])
+		if nr > 0 {
+			if len(head) < 512 {
+				need := 512 - len(head)
+				if need > nr {
+					need = nr
+				}
+				head = append(head, chunk[:need]...)
+			}
+			total += int64(nr)
+			if !hasNUL {
+				for _, b := range chunk[:nr] {
+					if b == 0x00 {
+						hasNUL = true
+						break
+					}
+					if b < 0x08 || (b >= 0x0e && b < 0x20 && b != 0x1b) {
+						nonPrintable++
+					}
+				}
+			}
+		}
+		if hasNUL || rerr != nil {
+			break
+		}
+	}
+	if hasNUL {
+		return total, head, false
+	}
+	if total == 0 {
+		return 0, head, true
+	}
+	return total, head, float64(nonPrintable)/float64(total) < 0.05
+}
+
 // resolveContentType determines a safe, validated content-type for an uploaded file.
 // Client-supplied headers are parsed with mime.ParseMediaType and checked against
 // the actual bytes so binary payloads cannot spoof text/* and non-images cannot spoof image/*.
@@ -2969,18 +3053,8 @@ func resolveContentType(ct, filename, filePath string) string {
 		}
 	}
 
-	var buf [8192]byte
-	n := 0
-	if f, err := os.Open(filePath); err == nil {
-		n, _ = io.ReadFull(f, buf[:])
-		f.Close()
-	}
-	printable := n == 0 || isPrintableText(string(buf[:n]))
-	sniffN := n
-	if sniffN > 512 {
-		sniffN = 512
-	}
-	sniffed := baseCT(http.DetectContentType(buf[:sniffN]))
+	n, head, printable := isFilePrintableText(filePath)
+	sniffed := baseCT(http.DetectContentType(head))
 
 	formatWithCharset := func(mt string) string {
 		if charset != "" && strings.HasPrefix(mt, "text/") {
@@ -3034,7 +3108,12 @@ func resolveContentType(ct, filename, filePath string) string {
 		mediaType == "image/svg+xml" ||
 		strings.HasPrefix(mediaType, "application/x-")) {
 		if sniffed != "" && !strings.HasPrefix(sniffed, "text/") && sniffed != "application/octet-stream" {
-			return sniffed
+			if !isImageContent(sniffed) {
+				return sniffed
+			}
+			if _, err := probeImage(filePath); err == nil {
+				return sniffed
+			}
 		}
 		return "application/octet-stream"
 	}
@@ -3130,11 +3209,13 @@ func isZipFile(ct sql.NullString, filename sql.NullString) bool {
 const (
 	maxZipListingEntries = 500
 	maxTotalZipEntries   = 20000
+	maxZipCDBytes        = 2 * 1024 * 1024 // 2 MB cap prevents 16-bit entry-count wrap-around DoS
 )
 
 // zipExceedsEntryLimit checks the ZIP End of Central Directory (EOCD) record
-// without parsing all entries into memory. Returns true if the archive declares
-// more than limit entries or uses ZIP64 (0xFFFF) where entry count is deferred.
+// without parsing all entries into memory. Validates comment length so trailing
+// spoofed signatures inside ZIP comments are skipped, and rejects ZIP64 markers
+// or oversized Central Directories (which also defeats 16-bit entry wrap-around).
 func zipExceedsEntryLimit(path string, limit int) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -3154,13 +3235,27 @@ func zipExceedsEntryLimit(path string, limit int) bool {
 	if _, err := f.ReadAt(buf, st.Size()-searchLen); err != nil {
 		return false
 	}
-	sig := []byte{0x50, 0x4b, 0x05, 0x06}
-	idx := bytes.LastIndex(buf, sig)
-	if idx < 0 || idx+22 > len(buf) {
+	idx := -1
+	for i := len(buf) - 22; i >= 0; i-- {
+		if buf[i] == 0x50 && buf[i+1] == 0x4b && buf[i+2] == 0x05 && buf[i+3] == 0x06 {
+			commentLen := int(binary.LittleEndian.Uint16(buf[i+20 : i+22]))
+			if commentLen == len(buf)-(i+22) {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx < 0 {
 		return false
 	}
 	totalEntries := binary.LittleEndian.Uint16(buf[idx+10 : idx+12])
-	return totalEntries == 0xFFFF || int(totalEntries) > limit
+	dirSize := binary.LittleEndian.Uint32(buf[idx+12 : idx+16])
+	dirOffset := binary.LittleEndian.Uint32(buf[idx+16 : idx+20])
+	return totalEntries == 0xFFFF ||
+		int(totalEntries) > limit ||
+		dirSize == 0xFFFFFFFF ||
+		dirOffset == 0xFFFFFFFF ||
+		dirSize > maxZipCDBytes
 }
 
 // zipListing returns an "unzip -l"-style directory listing for the ZIP file at path.
