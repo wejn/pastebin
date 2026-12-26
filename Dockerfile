@@ -17,7 +17,7 @@ RUN apk add --no-cache ca-certificates tzdata mailcap && \
 
 COPY --from=build /pbin /usr/local/bin/pbin
 
-RUN mkdir -p /data/uploads && chown -R pbin:pbin /data
+RUN mkdir -p /data/uploads && chmod 0700 /data /data/uploads && chown -R pbin:pbin /data
 
 USER pbin
 VOLUME ["/data"]

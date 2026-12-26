@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -145,20 +146,38 @@ func Load(path string) (*Config, error) {
 	if cfg.UploadsDir == "" {
 		cfg.UploadsDir = "/data/uploads"
 	}
+	if cfg.BaseURL != "" {
+		u, err := url.Parse(cfg.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("base_url must be a valid http:// or https:// URL")
+		}
+	}
 	if cfg.MaxFileSize < 0 {
 		return nil, fmt.Errorf("max_file_size must not be negative")
 	}
 	if cfg.MaxFileSize == 0 {
 		cfg.MaxFileSize = 25 * 1024 * 1024
 	}
+	if cfg.SessionTTLDays < 0 {
+		return nil, fmt.Errorf("session_ttl_days must not be negative")
+	}
 	if cfg.SessionTTLDays > 3650 {
 		return nil, fmt.Errorf("session_ttl_days must be at most 3650")
 	}
-	if cfg.SessionTTLDays <= 0 {
+	if cfg.SessionTTLDays == 0 {
 		cfg.SessionTTLDays = 7
+	}
+	if cfg.SessionMaxAgeDays < 0 {
+		return nil, fmt.Errorf("session_max_age_days must not be negative")
 	}
 	if cfg.SessionMaxAgeDays > 3650 {
 		return nil, fmt.Errorf("session_max_age_days must be at most 3650")
+	}
+	if cfg.InboxMaxPerMinute < 0 {
+		return nil, fmt.Errorf("inbox_max_per_minute must not be negative")
+	}
+	if cfg.MaxRevisions < 0 {
+		return nil, fmt.Errorf("max_revisions must not be negative")
 	}
 	if cfg.SecretKey == "" {
 		return nil, fmt.Errorf("secret_key is required")
@@ -177,6 +196,7 @@ func Load(path string) (*Config, error) {
 	}
 
 	seenUsers := make(map[string]bool, len(cfg.Users))
+	seenTokens := make(map[string]string)
 	for i := range cfg.Users {
 		u := &cfg.Users[i]
 		if u.Username == "" {
@@ -198,6 +218,9 @@ func Load(path string) (*Config, error) {
 			if strings.Contains(lowerHash, "replace_me") || strings.Contains(lowerHash, "replace-me") {
 				return nil, fmt.Errorf("user %q password_hash must not use an example placeholder", u.Username)
 			}
+			if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err != nil {
+				return nil, fmt.Errorf("user %q password_hash is not a valid bcrypt hash: %w", u.Username, err)
+			}
 		}
 		for _, tok := range []struct {
 			kind string
@@ -218,6 +241,10 @@ func Load(path string) (*Config, error) {
 			if tok.kind == "inbox_token" && !validInboxTokenRe.MatchString(tok.val) {
 				return nil, fmt.Errorf("user %q inbox_token must contain only URL-safe characters (A-Z, a-z, 0-9, '.', '_', '~', '-')", u.Username)
 			}
+			if prev, dup := seenTokens[tok.val]; dup {
+				return nil, fmt.Errorf("duplicate %s value (already assigned to %s)", tok.kind, prev)
+			}
+			seenTokens[tok.val] = u.Username + " (" + tok.kind + ")"
 		}
 	}
 

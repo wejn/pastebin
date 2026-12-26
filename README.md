@@ -38,7 +38,7 @@ internal/
 ```sh
 cp config.yaml.example config.yaml
 # edit config.yaml — set secret_key, add users, set password hashes
-go run ./cmd/pbin hash-password "yourpassword"
+printf '%s\n' "yourpassword" | go run ./cmd/pbin hash-password
 
 docker compose up -d
 ```

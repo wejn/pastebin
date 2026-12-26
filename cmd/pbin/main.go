@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,11 +24,22 @@ import (
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "hash-password" {
-		if len(os.Args) < 3 {
-			fmt.Fprintln(os.Stderr, "usage: pbin hash-password <password>")
-			os.Exit(1)
+		var pw string
+		if len(os.Args) >= 3 {
+			pw = os.Args[2]
+		} else {
+			line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+			if err != nil && !errors.Is(err, io.EOF) {
+				fmt.Fprintf(os.Stderr, "read password: %v\n", err)
+				os.Exit(1)
+			}
+			pw = strings.TrimRight(line, "\r\n")
+			if pw == "" {
+				fmt.Fprintln(os.Stderr, "usage: pbin hash-password <password> (or pipe password on stdin)")
+				os.Exit(1)
+			}
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(os.Args[2]), bcrypt.DefaultCost)
+		hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

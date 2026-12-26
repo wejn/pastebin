@@ -23,7 +23,7 @@ func TestConfigLoadValidation(t *testing.T) {
 secret_key: "too-short"
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "32 characters") {
 			t.Fatalf("expected length error, got %v", err)
@@ -35,7 +35,7 @@ users:
 secret_key: "replace-with-random-64-char-string"
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "placeholder") {
 			t.Fatalf("expected placeholder error, got %v", err)
@@ -47,7 +47,7 @@ users:
 secret_key: "0123456789abcdef0123456789abcdef"
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		cfg, err := Load(p)
 		if err != nil {
@@ -67,7 +67,7 @@ users:
 secret_key: "0123456789abcdef0123456789abcdef"
 users:
   - username: "`+bad+`"
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 			if _, err := Load(p); err == nil {
 				t.Errorf("expected Load to reject username %q", bad)
@@ -85,7 +85,7 @@ users:
 secret_key: "0123456789abcdef0123456789abcdef"
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
     token: "alice-api-token-replace-me"
 `)
 		if _, err := Load(pPlaceholder); err == nil || !strings.Contains(err.Error(), "placeholder") {
@@ -96,7 +96,7 @@ users:
 secret_key: "0123456789abcdef0123456789abcdef"
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
     inbox_token: "tooshort"
 `)
 		if _, err := Load(pShort); err == nil || !strings.Contains(err.Error(), "16 characters") {
@@ -109,9 +109,9 @@ users:
 secret_key: "0123456789abcdef0123456789abcdef"
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
   - username: Alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "duplicate") {
 			t.Fatalf("expected duplicate username error, got %v", err)
@@ -124,7 +124,7 @@ secret_key: "0123456789abcdef0123456789abcdef"
 trusted_proxies: ["not-a-cidr"]
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		if _, err := Load(pBad); err == nil || !strings.Contains(err.Error(), "trusted_proxies") {
 			t.Fatalf("expected trusted_proxies error, got %v", err)
@@ -158,7 +158,7 @@ secret_key: "0123456789abcdef0123456789abcdef"
 max_file_size: -1
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		if _, err := Load(pNeg); err == nil || !strings.Contains(err.Error(), "negative") {
 			t.Fatalf("expected negative max_file_size error, got %v", err)
@@ -169,7 +169,7 @@ secret_key: "0123456789abcdef0123456789abcdef"
 session_ttl_days: 999999
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		if _, err := Load(pTTL); err == nil || !strings.Contains(err.Error(), "session_ttl_days") {
 			t.Fatalf("expected session_ttl_days error, got %v", err)
@@ -180,7 +180,7 @@ secret_key: "0123456789abcdef0123456789abcdef"
 session_max_age_days: 999999
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		if _, err := Load(pMaxAge); err == nil || !strings.Contains(err.Error(), "session_max_age_days") {
 			t.Fatalf("expected session_max_age_days error, got %v", err)
@@ -201,7 +201,7 @@ users:
 secret_key: "0123456789abcdef0123456789abcdef"
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
     inbox_token: "`+badTok+`"
 `)
 			if _, err := Load(pInbox); err == nil || !strings.Contains(err.Error(), "URL-safe") {
@@ -215,7 +215,7 @@ users:
 secret_key: "0123456789abcdef0123456789abcdef"
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		cfgDef, err := Load(pDef)
 		if err != nil {
@@ -230,7 +230,7 @@ secret_key: "0123456789abcdef0123456789abcdef"
 raw_inline_html: false
 users:
   - username: alice
-    password_hash: "$2a$10$hash"
+    password_hash: "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
 `)
 		cfgFalse, err := Load(pFalse)
 		if err != nil {
@@ -238,6 +238,78 @@ users:
 		}
 		if cfgFalse.AllowRawInlineHTML() {
 			t.Errorf("AllowRawInlineHTML() = true, want false")
+		}
+	})
+
+	t.Run("validates base_url, negative settings, bcrypt password_hash, and duplicate tokens", func(t *testing.T) {
+		const validHash = "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
+		for _, badURL := range []string{"paste.example.com", "javascript:alert(1)", "https://"} {
+			p := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+base_url: "`+badURL+`"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+			if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "base_url") {
+				t.Errorf("expected base_url error for %q, got %v", badURL, err)
+			}
+		}
+		pGoodURL := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+base_url: "https://paste.example.com"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		if _, err := Load(pGoodURL); err != nil {
+			t.Errorf("expected valid base_url accepted, got %v", err)
+		}
+
+		for _, field := range []string{"session_ttl_days", "session_max_age_days", "inbox_max_per_minute", "max_revisions"} {
+			p := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+`+field+`: -1
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+			if _, err := Load(p); err == nil || !strings.Contains(err.Error(), field) {
+				t.Errorf("expected error for negative %s, got %v", field, err)
+			}
+		}
+
+		pBadHash := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    password_hash: "not-a-bcrypt-hash"
+`)
+		if _, err := Load(pBadHash); err == nil || !strings.Contains(err.Error(), "bcrypt") {
+			t.Errorf("expected bcrypt error, got %v", err)
+		}
+
+		pDupAcross := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    token: "shared-token-value-12345"
+  - username: bob
+    token: "shared-token-value-12345"
+`)
+		if _, err := Load(pDupAcross); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Errorf("expected duplicate token across users error, got %v", err)
+		}
+
+		pDupSame := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    token: "same-token-value-123456"
+    inbox_token: "same-token-value-123456"
+`)
+		if _, err := Load(pDupSame); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Errorf("expected duplicate token/inbox_token error, got %v", err)
 		}
 	})
 }
