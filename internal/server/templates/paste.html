@@ -411,6 +411,21 @@ details.hexdump summary{font-size:11px;color:var(--muted);font-family:var(--mono
 
 </main>
 <footer>pbin</footer>
+<!-- QR modal -->
+<div class="qr-overlay" id="qr-overlay">
+  <div class="qr-box">
+    <div class="qr-tabs">
+      <button class="qr-tab active" data-for="view">view</button>
+      <button class="qr-tab"        data-for="raw">raw</button>
+      {{if .FilePath.Valid}}<button class="qr-tab" data-for="download">download</button>{{end}}
+    </div>
+    <div class="qr-img-wrap">
+      <img id="qr-img" src="" alt="QR code" width="200" height="200">
+    </div>
+    <div class="qr-url" id="qr-url"></div>
+    <button class="qr-close" id="qr-close-btn">close ✕</button>
+  </div>
+</div>
 <script nonce="{{.Nonce}}">
 function toggleTheme() {
   var isLight = document.documentElement.classList.toggle('light');
@@ -708,6 +723,7 @@ document.addEventListener('click', e => {
   }
   const openQr = e.target.closest('[data-action="open-qr"]');
   if (openQr) { openQR(); return; }
+  if (e.target.id === 'qr-overlay' || e.target.closest('#qr-close-btn')) { closeQR(); return; }
   const qrTab = e.target.closest('.qr-tab[data-for]');
   if (qrTab) { setQRTab(qrTab.dataset.for); return; }
   const restore = e.target.closest('[data-restore-rev]');
@@ -721,20 +737,5 @@ document.addEventListener('submit', e => {
 
 {{if and .IsOwner .IsEditableImage (eq .ViewingRev 0)}}<script src="/static/imgedit.js?v={{staticV "imgedit.js"}}" nonce="{{.Nonce}}"></script>{{end}}
 
-<!-- QR modal -->
-<div class="qr-overlay" id="qr-overlay">
-  <div class="qr-box">
-    <div class="qr-tabs">
-      <button class="qr-tab active" data-for="view">view</button>
-      <button class="qr-tab"        data-for="raw">raw</button>
-      {{if .FilePath.Valid}}<button class="qr-tab" data-for="download">download</button>{{end}}
-    </div>
-    <div class="qr-img-wrap">
-      <img id="qr-img" src="" alt="QR code" width="200" height="200">
-    </div>
-    <div class="qr-url" id="qr-url"></div>
-    <button class="qr-close" id="qr-close-btn">close ✕</button>
-  </div>
-</div>
 </body>
 </html>

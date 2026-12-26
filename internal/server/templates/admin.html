@@ -296,7 +296,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
     {{$expired := isPastExpiry .ExpiresAt}}
     <tr id="row-{{.ID}}"{{if $expired}} class="row-expired"{{end}}
         data-id="{{.ID}}"
-        data-filename="{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}{{.ID}}{{end}}"
+        data-filename="{{if .Filename.Valid}}{{.Filename.String}}{{else if .Title.Valid}}{{.Title.String}}{{else}}{{.ID}}{{end}}"
         data-public="{{if .Public}}true{{else}}false{{end}}"
         data-manage="{{if $canManage}}true{{else}}false{{end}}"
         data-sharecount="{{.ShareCount}}">
@@ -363,7 +363,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
        data-manage="{{if $canManage}}true{{else}}false{{end}}"
        data-public="{{if .Public}}true{{else}}false{{end}}"
        data-sharecount="{{.ShareCount}}"
-       data-filename="{{if .Title.Valid}}{{.Title.String}}{{else if .Filename.Valid}}{{.Filename.String}}{{else}}{{.ID}}{{end}}">
+       data-filename="{{if .Filename.Valid}}{{.Filename.String}}{{else if .Title.Valid}}{{.Title.String}}{{else}}{{.ID}}{{end}}">
     <div class="card-cb-wrap"><input type="checkbox" class="card-cb" autocomplete="off"></div>
     <div class="card-top">
       <div class="card-id-wrap">
@@ -714,7 +714,7 @@ async function bulkDownload() {
   // fetch all in parallel
   await Promise.all(rows.map(async row => {
     const id = row.dataset.id;
-    const base = (row.dataset.filename || id).replace(/[\/\\]/g, '_').replace(/^\.+/, '') || id;
+    const base = (row.dataset.filename || id).replace(/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\/\\:]/g, '_').replace(/^\.+/, '') || id;
     let name = base;
     let suffix = 1;
     const dot = base.lastIndexOf('.');

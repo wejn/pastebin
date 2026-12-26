@@ -524,7 +524,7 @@ func TestSecurityAudit_UICLIAndIDs(t *testing.T) {
 		if !strings.Contains(adminHTML, "function activeBulkShareUser()") {
 			t.Errorf("admin.html missing activeBulkShareUser helper")
 		}
-		if !strings.Contains(adminHTML, `.replace(/[\/\\]/g, '_')`) {
+		if !strings.Contains(adminHTML, `.replace(/[\/\\:]/g, '_')`) {
 			t.Errorf("admin.html missing zip filename sanitization")
 		}
 
@@ -2319,6 +2319,41 @@ func TestSecurityAudit_Round4(t *testing.T) {
 		cleared := findCookie(lr, "_pbin_newtok")
 		if cleared == nil || cleared.MaxAge >= 0 {
 			t.Errorf("expected _pbin_newtok cleared on logout, got %+v", cleared)
+		}
+	})
+
+	t.Run("paste.html declares QR modal before listeners and admin.html sanitizes bulkDownload filenames", func(t *testing.T) {
+		pasteBytes, err := os.ReadFile("../internal/server/templates/paste.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pasteHTML := string(pasteBytes)
+		overlayPos := strings.Index(pasteHTML, `id="qr-overlay"`)
+		closePos := strings.Index(pasteHTML, `id="qr-close-btn"`)
+		listenerPos := strings.Index(pasteHTML, `getElementById('qr-close-btn')`)
+		if overlayPos < 0 || closePos < 0 || listenerPos < 0 {
+			t.Fatalf("missing QR modal elements or listener in paste.html")
+		}
+		if overlayPos > listenerPos || closePos > listenerPos {
+			t.Errorf("QR modal elements (overlay=%d, close=%d) must appear before listener (%d)", overlayPos, closePos, listenerPos)
+		}
+		if !strings.Contains(pasteHTML, `closest('#qr-close-btn')`) {
+			t.Errorf("expected delegated QR close listener in paste.html")
+		}
+
+		adminBytes, err := os.ReadFile("../internal/server/templates/admin.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		adminHTML := string(adminBytes)
+		if !strings.Contains(adminHTML, `data-filename="{{if .Filename.Valid}}{{.Filename.String}}{{else if .Title.Valid}}`) {
+			t.Errorf("admin.html should prefer .Filename over .Title in data-filename")
+		}
+		if strings.Contains(adminHTML, `data-filename="{{if .Title.Valid}}`) {
+			t.Errorf("admin.html still prefers .Title over .Filename in data-filename")
+		}
+		if !strings.Contains(adminHTML, `\u202a-\u202e`) || !strings.Contains(adminHTML, `.replace(/[\/\\:]/g, '_')`) {
+			t.Errorf("admin.html bulkDownload missing BiDi or colon sanitization")
 		}
 	})
 }
