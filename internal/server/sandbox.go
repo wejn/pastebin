@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -22,9 +23,10 @@ import (
 )
 
 const (
-	previewTokenTTL    = 60 * time.Second
-	sandboxPreviewCSP  = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
-	sandboxFallbackCSP = "sandbox; default-src 'none'; frame-ancestors 'none'"
+	previewTokenTTL     = 60 * time.Second
+	maxSandboxHTMLDepth = 512
+	sandboxPreviewCSP   = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+	sandboxFallbackCSP  = "sandbox; default-src 'none'; frame-ancestors 'none'"
 )
 
 func canonicalOriginHost(scheme, host string) string {
@@ -81,6 +83,22 @@ func (s *Server) SandboxHandler() http.Handler {
 		s.initSandboxMux()
 	}
 	return s.loggingMiddleware(s.sandboxMux)
+}
+
+func (s *Server) acquireSandbox(ctx context.Context) (func(), bool) {
+	if s.sandboxSem == nil {
+		return func() {}, true
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case s.sandboxSem <- struct{}{}:
+		return func() { <-s.sandboxSem }, true
+	case <-ctx.Done():
+		return nil, false
+	case <-timer.C:
+		return nil, false
+	}
 }
 
 func setSandboxBaseHeaders(w http.ResponseWriter) {
@@ -193,6 +211,13 @@ func (s *Server) sandboxPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	relSandbox, ok := s.acquireSandbox(r.Context())
+	if !ok {
+		http.Error(w, "server busy, try again shortly", http.StatusServiceUnavailable)
+		return
+	}
+	defer relSandbox()
+
 	data, err := io.ReadAll(io.LimitReader(f, maxInlineRenderBytes+1))
 	if err != nil {
 		http.Error(w, "file not found", http.StatusNotFound)
@@ -251,37 +276,65 @@ func shouldDropHTMLNode(n *html.Node) bool {
 	return false
 }
 
-func pruneHTMLNavNodes(parent *html.Node) {
-	for c := parent.FirstChild; c != nil; {
-		next := c.NextSibling
-		if shouldDropHTMLNode(c) {
-			parent.RemoveChild(c)
-		} else if c.Type == html.ElementNode && strings.EqualFold(c.Data, "noscript") {
-			// html.Render unconditionally writes <noscript> child text nodes
-			// unescaped, which can materialize entity-encoded tags back into
-			// live elements under script-disabled sandbox CSP.
-			pruneHTMLNavNodes(c)
-			for child := c.FirstChild; child != nil; {
-				childNext := child.NextSibling
-				c.RemoveChild(child)
-				parent.InsertBefore(child, c)
-				child = childNext
-			}
-			parent.RemoveChild(c)
-		} else {
-			pruneHTMLNavNodes(c)
-		}
-		c = next
+func pruneHTMLNavNodes(root *html.Node) bool {
+	type frame struct {
+		node  *html.Node
+		depth int
 	}
+	stack := []frame{{node: root, depth: 0}}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur.depth > maxSandboxHTMLDepth {
+			return false
+		}
+		for c := cur.node.FirstChild; c != nil; {
+			next := c.NextSibling
+			if shouldDropHTMLNode(c) {
+				cur.node.RemoveChild(c)
+			} else if c.Type == html.ElementNode && strings.EqualFold(c.Data, "noscript") {
+				// html.Render unconditionally writes <noscript> child text nodes
+				// unescaped, which can materialize entity-encoded tags back into
+				// live elements under script-disabled sandbox CSP.
+				firstMoved := c.FirstChild
+				for child := c.FirstChild; child != nil; {
+					childNext := child.NextSibling
+					c.RemoveChild(child)
+					cur.node.InsertBefore(child, c)
+					child = childNext
+				}
+				cur.node.RemoveChild(c)
+				if firstMoved != nil {
+					// Re-examine moved children at cur.depth so nested <noscript>
+					// and dropped nav elements inside them are processed in place.
+					next = firstMoved
+				}
+			} else {
+				stack = append(stack, frame{node: c, depth: cur.depth + 1})
+			}
+			c = next
+		}
+	}
+	return true
 }
 
-func hasForbiddenHTMLNode(n *html.Node) bool {
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if shouldDropHTMLNode(c) || (c.Type == html.ElementNode && strings.EqualFold(c.Data, "noscript")) {
+func hasForbiddenHTMLNode(root *html.Node) bool {
+	type frame struct {
+		node  *html.Node
+		depth int
+	}
+	stack := []frame{{node: root, depth: 0}}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur.depth > maxSandboxHTMLDepth {
 			return true
 		}
-		if hasForbiddenHTMLNode(c) {
-			return true
+		for c := cur.node.FirstChild; c != nil; c = c.NextSibling {
+			if shouldDropHTMLNode(c) || (c.Type == html.ElementNode && strings.EqualFold(c.Data, "noscript")) {
+				return true
+			}
+			stack = append(stack, frame{node: c, depth: cur.depth + 1})
 		}
 	}
 	return false
@@ -292,7 +345,9 @@ func stripHTMLNavigation(data []byte) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	pruneHTMLNavNodes(doc)
+	if !pruneHTMLNavNodes(doc) {
+		return nil, false
+	}
 	var out bytes.Buffer
 	out.Grow(len(data))
 	if err := html.Render(&out, doc); err != nil {

@@ -4469,6 +4469,117 @@ func TestSecurityAudit_Round12(t *testing.T) {
 			t.Errorf("renamed notes.foo must not render as Markdown")
 		}
 	})
+
+	t.Run("sandbox preview falls back to text/plain on deeply nested HTML while keeping noscript stripping", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "sandbox_r12.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		apiTok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			DatabasePath:   dbPath,
+			UploadsDir:     filepath.Join(dir, "uploads"),
+			MaxFileSize:    4 << 20,
+			SecretKey:      "test-secret-key-32-bytes-minimum!",
+			BaseURL:        "http://paste.local",
+			SandboxBaseURL: "http://sandbox.local",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		mainSrv := httptest.NewServer(srv)
+		t.Cleanup(mainSrv.Close)
+		sbSrv := httptest.NewServer(srv.SandboxHandler())
+		t.Cleanup(sbSrv.Close)
+
+		upload := func(name, ct, content string) pasteResp {
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			mw.WriteField("public", "true")
+			hdr := make(textproto.MIMEHeader)
+			hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, name))
+			hdr.Set("Content-Type", ct)
+			fw, err := mw.CreatePart(hdr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fw.Write([]byte(content))
+			mw.Close()
+			req, _ := http.NewRequest("POST", mainSrv.URL+"/api/paste", &buf)
+			req.Header.Set("Authorization", "Bearer "+apiTok.Value)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("upload %s status=%d body=%s", name, resp.StatusCode, readBody(resp))
+			}
+			var pr pasteResp
+			if err := json.NewDecoder(resp.Body).Decode(&pr); err != nil {
+				t.Fatal(err)
+			}
+			return pr
+		}
+
+		// 1. Deeply nested HTML (> maxSandboxHTMLDepth) falls back to text/plain with fallback CSP.
+		deepHTML := strings.Repeat("<div>", 1000) + "hi" + strings.Repeat("</div>", 1000)
+		deepPr := upload("deep.html", "text/html", deepHTML)
+		deepResp, err := http.Get(sbSrv.URL + "/p/" + deepPr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deepResp.Body.Close()
+		if deepResp.StatusCode != http.StatusOK {
+			t.Fatalf("deep.html status=%d, want 200", deepResp.StatusCode)
+		}
+		if got := deepResp.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+			t.Errorf("deep.html Content-Type = %q, want text/plain; charset=utf-8", got)
+		}
+		wantFallbackCSP := "sandbox; default-src 'none'; frame-ancestors 'none'"
+		if got := deepResp.Header.Get("Content-Security-Policy"); got != wantFallbackCSP {
+			t.Errorf("deep.html CSP = %q, want %q", got, wantFallbackCSP)
+		}
+
+		// 2. Nested <noscript> with <meta http-equiv="refresh"> still strips cleanly and renders HTML.
+		nsHTML := `<noscript><noscript><meta http-equiv="refresh" content="0;url=https://evil.example"><p>safe</p></noscript></noscript>`
+		nsPr := upload("ns.html", "text/html", nsHTML)
+		nsResp, err := http.Get(sbSrv.URL + "/p/" + nsPr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nsBody := readBody(nsResp)
+		nsResp.Body.Close()
+		if nsResp.StatusCode != http.StatusOK {
+			t.Fatalf("ns.html status=%d, want 200", nsResp.StatusCode)
+		}
+		if got := nsResp.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
+			t.Errorf("ns.html Content-Type = %q, want text/html; charset=utf-8", got)
+		}
+		lower := strings.ToLower(nsBody)
+		if strings.Contains(lower, "<meta") || strings.Contains(lower, "noscript") {
+			t.Errorf("expected meta and noscript to be stripped, got: %s", nsBody)
+		}
+		if !strings.Contains(nsBody, "<p>safe</p>") {
+			t.Errorf("expected <p>safe</p> to survive stripping, got: %s", nsBody)
+		}
+	})
 }
 
 

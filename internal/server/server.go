@@ -81,6 +81,7 @@ type Server struct {
 	bcryptSem             chan struct{}
 	uploadSem             chan struct{}
 	inboxUploadSem        chan struct{}
+	sandboxSem            chan struct{}
 	pasteLocks            [64]sync.Mutex
 	tmpls                 *template.Template
 	logger                *log.Logger
@@ -122,6 +123,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		bcryptSem:             make(chan struct{}, bcryptSlots),
 		uploadSem:             make(chan struct{}, 4),
 		inboxUploadSem:        make(chan struct{}, 2),
+		sandboxSem:            make(chan struct{}, 8),
 		logger:                log.Default(),
 	}
 	if cfg.SandboxBaseURL != "" {
