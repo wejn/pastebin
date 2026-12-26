@@ -3551,9 +3551,16 @@ func eocdExceeds(f *os.File, fileSize, eocdOffset int64, buf []byte, idx, limit 
 	totalEntries := binary.LittleEndian.Uint16(buf[idx+10 : idx+12])
 	dirSize := binary.LittleEndian.Uint32(buf[idx+12 : idx+16])
 	dirOffset := binary.LittleEndian.Uint32(buf[idx+16 : idx+20])
-	hasZIP64Loc := idx >= 20 &&
-		buf[idx-20] == 0x50 && buf[idx-19] == 0x4b &&
-		buf[idx-18] == 0x06 && buf[idx-17] == 0x07
+	hasZIP64Loc := false
+	if idx >= 20 {
+		hasZIP64Loc = buf[idx-20] == 0x50 && buf[idx-19] == 0x4b &&
+			buf[idx-18] == 0x06 && buf[idx-17] == 0x07
+	} else if eocdOffset >= 20 {
+		var loc [4]byte
+		if _, err := f.ReadAt(loc[:], eocdOffset-20); err == nil {
+			hasZIP64Loc = loc == [4]byte{0x50, 0x4b, 0x06, 0x07}
+		}
+	}
 	if totalEntries == 0xFFFF ||
 		int(totalEntries) > limit ||
 		dirSize == 0xFFFF ||
@@ -3563,7 +3570,7 @@ func eocdExceeds(f *os.File, fileSize, eocdOffset int64, buf []byte, idx, limit 
 		hasZIP64Loc {
 		return true
 	}
-	if eocdOffset-int64(dirSize) < 0 || fileSize-(eocdOffset-int64(dirSize)) > maxZipCDBytes+65557 {
+	if eocdOffset-int64(dirSize) < 0 || fileSize-(eocdOffset-int64(dirSize)) > maxZipCDBytes+65*1024 {
 		return true
 	}
 	// Go's archive/zip.readDirectoryEnd resets baseOffset to 0 if a valid CD
@@ -3589,7 +3596,7 @@ func zipExceedsEntryLimit(path string, limit int) bool {
 	if err != nil || st.Size() < 22 {
 		return false
 	}
-	const maxEOCDSearch = 65557 // 22-byte EOCD + max 65535-byte comment
+	const maxEOCDSearch = 65 * 1024 // matches archive/zip.readDirectoryEnd 65 KiB window
 	searchLen := st.Size()
 	if searchLen > maxEOCDSearch {
 		searchLen = maxEOCDSearch

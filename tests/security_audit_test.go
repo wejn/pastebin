@@ -4188,6 +4188,66 @@ mod.cmd_edit(args, %q, %q)
 	})
 }
 
+func TestSecurityAudit_Round12(t *testing.T) {
+	t.Run("ZIP EOCD in 65 KiB tail window beyond 65557 bytes is still guarded", func(t *testing.T) {
+		h := newHarness(t)
+
+		// Build a crafted ZIP whose valid EOCD (totalEntries=0xFFFF) sits ~66,022
+		// bytes from EOF — outside the old 65,557-byte cap, inside Go's 65 KiB window.
+		var buf bytes.Buffer
+		eocd := make([]byte, 22)
+		copy(eocd[0:4], []byte{0x50, 0x4b, 0x05, 0x06})
+		binary.LittleEndian.PutUint16(eocd[8:10], 0xFFFF)
+		binary.LittleEndian.PutUint16(eocd[10:12], 0xFFFF)
+		binary.LittleEndian.PutUint32(eocd[12:16], 0)
+		binary.LittleEndian.PutUint32(eocd[16:20], 0)
+		binary.LittleEndian.PutUint16(eocd[20:22], 0)
+		buf.Write(eocd)
+		buf.Write(make([]byte, 66000))
+
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "window-gap.zip",
+			fileContent: buf.Bytes(),
+			fileType:    "application/zip",
+			public:      true,
+		})
+		resp := h.get(nil, "/p/"+pr.ID)
+		body := readBody(resp)
+		resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+		if !strings.Contains(body, "too many entries to list") {
+			t.Errorf("expected ZIP EOCD in 65 KiB tail window to be rejected, got: %s", truncate(body, 300))
+		}
+
+		// Verify a normal small ZIP still lists its entries.
+		var zbuf bytes.Buffer
+		zw := zip.NewWriter(&zbuf)
+		fw, err := zw.Create("hello.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write([]byte("world")); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		_, npr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "normal.zip",
+			fileContent: zbuf.Bytes(),
+			fileType:    "application/zip",
+			public:      true,
+		})
+		nresp := h.get(nil, "/p/"+npr.ID)
+		nbody := readBody(nresp)
+		nresp.Body.Close()
+		h.assertStatus(nresp, http.StatusOK)
+		if !strings.Contains(nbody, "hello.txt") {
+			t.Errorf("expected normal ZIP to list hello.txt, got: %s", truncate(nbody, 300))
+		}
+	})
+}
+
 
 
 
