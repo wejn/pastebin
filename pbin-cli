@@ -48,11 +48,14 @@ from pathlib import Path
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is None:
-            return None
         old_u = urllib.parse.urlsplit(req.full_url)
         new_u = urllib.parse.urlsplit(newurl)
+        if new_u.scheme.lower() not in ("http", "https"):
+            raise urllib.error.HTTPError(
+                newurl, code,
+                f"refusing redirect to disallowed scheme '{new_u.scheme}'",
+                headers, fp,
+            )
         old_port = old_u.port or (443 if old_u.scheme == "https" else 80)
         new_port = new_u.port or (443 if new_u.scheme == "https" else 80)
         same_origin = (
@@ -60,7 +63,22 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             and (old_u.hostname or "").lower() == (new_u.hostname or "").lower()
             and old_port == new_port
         )
+        if not same_origin and req.data is not None:
+            raise urllib.error.HTTPError(
+                newurl, code,
+                "refusing cross-origin redirect with request body",
+                headers, fp,
+            )
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
         if not same_origin:
+            if new_req.data is not None:
+                raise urllib.error.HTTPError(
+                    newurl, code,
+                    "refusing cross-origin redirect with request body",
+                    headers, fp,
+                )
             for hdr in list(new_req.headers):
                 if hdr.lower() == "authorization":
                     del new_req.headers[hdr]
@@ -177,6 +195,9 @@ def require_config(url, token, label="PBIN_TOKEN"):
         die(f"missing config: {', '.join(missing)}\n"
             f"Set in ~/.config/pbin/rc (or a named [instance] selected with -i) "
             f"or as environment variables.")
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        die(f"invalid PBIN_URL scheme '{scheme}' (must be http or https)")
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +273,10 @@ def api_request(method, url, token, body=None, content_type=None):
         except Exception:
             payload = {"error": e.reason}
         return e.code, payload
+    except urllib.error.URLError as e:
+        die(f"request failed: {e.reason}")
+    except (TimeoutError, OSError) as e:
+        die(f"request failed: {e}")
 
 
 def api_request_noauth(method, url, body=None, content_type=None):
@@ -272,6 +297,10 @@ def api_request_noauth(method, url, body=None, content_type=None):
         except Exception:
             payload = {"error": e.reason}
         return e.code, payload
+    except urllib.error.URLError as e:
+        die(f"request failed: {e.reason}")
+    except (TimeoutError, OSError) as e:
+        die(f"request failed: {e}")
 
 
 def fetch_raw(url, token):
@@ -282,6 +311,10 @@ def fetch_raw(url, token):
             return resp.status, resp.read(), resp.headers
     except urllib.error.HTTPError as e:
         return e.code, e.read(), e.headers
+    except urllib.error.URLError as e:
+        die(f"request failed: {e.reason}")
+    except (TimeoutError, OSError) as e:
+        die(f"request failed: {e}")
 
 
 def die(msg, code=1):
@@ -452,7 +485,8 @@ def cmd_edit(args, url, token):
             tf.write(original)
             tmp_path = tf.name
         try:
-            cmd = shlex.split(editor) + [tmp_path]
+            parts = shlex.split(editor) or ["vi"]
+            cmd = parts + [tmp_path]
             rc = subprocess.call(cmd)
             if rc != 0:
                 die(f"editor exited with status {rc}")
@@ -615,6 +649,9 @@ def extract_instance(argv):
             i += 2
         elif arg.startswith("--instance="):
             instance = arg.split("=", 1)[1]
+            i += 1
+        elif arg.startswith("-i") and len(arg) > 2:
+            instance = arg[2:]
             i += 1
         else:
             out.append(arg)

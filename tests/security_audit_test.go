@@ -2356,4 +2356,49 @@ func TestSecurityAudit_Round4(t *testing.T) {
 			t.Errorf("admin.html bulkDownload missing BiDi or colon sanitization")
 		}
 	})
+
+	t.Run("pbin-cli blocks file:// and cross-origin body redirects, parses -iwork, and keeps VERIFY_X509_STRICT cleared", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		cliPath, err := filepath.Abs("../pbin-cli")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pyCheck := fmt.Sprintf(`
+import importlib.util, importlib.machinery, urllib.request, urllib.error, ssl
+loader = importlib.machinery.SourceFileLoader("pbin_cli", %q)
+spec = importlib.util.spec_from_loader("pbin_cli", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+h = mod._SafeRedirectHandler()
+
+# file:// redirect must be rejected
+req_get = urllib.request.Request("http://a.example/x", headers={"Authorization": "Bearer sec"})
+try:
+    h.redirect_request(req_get, None, 302, "Found", {}, "file:///etc/passwd")
+    raise AssertionError("file:// redirect should have been rejected")
+except urllib.error.HTTPError as e:
+    assert "disallowed scheme" in str(e.reason), e.reason
+
+# 307 cross-origin redirect with request body must be rejected
+req_post = urllib.request.Request("http://a.example/api/paste", data=b"secret", headers={"Authorization": "Bearer sec"}, method="POST")
+try:
+    h.redirect_request(req_post, None, 307, "Temporary Redirect", {}, "http://evil.example/steal")
+    raise AssertionError("cross-origin 307 with body should have been rejected")
+except urllib.error.HTTPError as e:
+    assert "request body" in str(e.reason), e.reason
+
+# Attached -iwork form works
+assert mod.extract_instance(["-iwork", "file.txt"]) == ("work", ["file.txt"])
+
+# Explicit non-negotiable permanent TLS flag remains cleared
+assert any(not (hd._context.verify_flags & ssl.VERIFY_X509_STRICT) for hd in mod._OPENER.handlers if hasattr(hd, "_context"))
+`, cliPath)
+		cmd := exec.Command("python3", "-c", pyCheck)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("pbin-cli Round 4 check failed: %v\n%s", err, string(out))
+		}
+	})
 }
