@@ -141,8 +141,6 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		},
 		"fmtSize": func(n int64) string {
 			switch {
-			case n == 0:
-				return "—"
 			case n < 1024:
 				return fmt.Sprintf("%dB", n)
 			case n < 1_048_576:
@@ -170,11 +168,31 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		"add1":    func(n int) int { return n + 1 },
 		"staticV": staticVersion,
 		"sub1": func(n int) int { return n - 1 },
-		"pageRange": func(n int) []int {
-			pages := make([]int, n)
-			for i := range pages {
-				pages[i] = i + 1
+		"pageRange": func(cur, total int) []int {
+			if total <= 0 {
+				return nil
 			}
+			if total <= 100 {
+				pages := make([]int, total)
+				for i := range pages {
+					pages[i] = i + 1
+				}
+				return pages
+			}
+			pages := make([]int, 0, 53)
+			pages = append(pages, 1)
+			start := cur - 25
+			if start < 2 {
+				start = 2
+			}
+			end := cur + 25
+			if end > total-1 {
+				end = total - 1
+			}
+			for i := start; i <= end; i++ {
+				pages = append(pages, i)
+			}
+			pages = append(pages, total)
 			return pages
 		},
 		"not":       func(b bool) bool { return !b },
@@ -1326,7 +1344,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			oldFilePath = paste.FilePath.String
-			newPath := filepath.Join(filepath.Dir(oldFilePath), paste.ID+".edit-"+newID()+filepath.Ext(oldFilePath))
+			newPath := filepath.Join(filepath.Dir(oldFilePath), paste.ID+".edit-"+newID()+safeExt(newFilename))
 			if err := writeFileAtomic(newPath, []byte(newBody)); err != nil {
 				jsonErr(w, http.StatusInternalServerError, "cannot write file")
 				return
@@ -1532,7 +1550,7 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			oldFilePath = paste.FilePath.String
-			newPath := filepath.Join(filepath.Dir(oldFilePath), paste.ID+".edit-"+newID()+filepath.Ext(oldFilePath))
+			newPath := filepath.Join(filepath.Dir(oldFilePath), paste.ID+".edit-"+newID()+safeExt(rev.Filename.String))
 			if err := writeFileAtomic(newPath, []byte(rev.Body)); err != nil {
 				jsonErr(w, http.StatusInternalServerError, "cannot write file")
 				return
@@ -2752,13 +2770,9 @@ func (s *Server) adminSharePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	p, err := s.store.GetAdmin(id)
+	p, err := s.getOwnedPaste(id, user)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
-		return
-	}
-	if p.Owner != user.Username && !user.IsAdmin {
-		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	shares, err := s.store.ListShares(id)

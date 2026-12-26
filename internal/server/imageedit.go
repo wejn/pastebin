@@ -227,7 +227,10 @@ func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, us
 	// Archive files keep the original extension, so a restored revision lands
 	// back under that extension and content type.
 	ct := rev.ContentType.String
-	ext := filepath.Ext(rev.FilePath.String)
+	ext := acceptedImageUploads[baseCT(ct)]
+	if ext == "" {
+		ext = safeExt(rev.Filename.String)
+	}
 	newRev, err := s.swapPasteFile(paste, user, data, ct, ext, rev.Filename.String, rev.Title.String)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())

@@ -3509,6 +3509,144 @@ func TestSecurityAudit_Round8(t *testing.T) {
 	})
 }
 
+func TestSecurityAudit_Round9(t *testing.T) {
+	t.Run("unlabeled inbox token is not rendered unblurred in /admin", func(t *testing.T) {
+		h := newHarness(t)
+		tok, err := h.ts.Create("alice", store.TokenKindInbox, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		aliceSession := h.loginAs("alice")
+		r := h.get(aliceSession, "/admin")
+		html := readBody(r)
+		r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+
+		if !strings.Contains(html, "inbox (unlabeled):") {
+			t.Errorf("expected unlabeled fallback text in /admin HTML")
+		}
+		// Strip the blurred <a> tag and confirm the raw token does not appear anywhere else.
+		linkRe := regexp.MustCompile(`<a href="/inbox/` + regexp.QuoteMeta(tok.Value) + `">[^<]*</a>`)
+		stripped := linkRe.ReplaceAllString(html, "")
+		if strings.Contains(stripped, tok.Value) {
+			t.Errorf("unlabeled inbox token appeared unblurred outside its link in /admin")
+		}
+	})
+
+	t.Run("repeated edits on extensionless file do not accumulate .edit- suffixes", func(t *testing.T) {
+		h := newHarness(t)
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "Makefile",
+			fileContent: []byte("all:\n\techo 1\n"),
+			fileType:    "text/plain",
+		})
+		for i := 2; i <= 4; i++ {
+			er, body := h.editPaste(nil, h.aliceToken, pr.ID, map[string]string{
+				"body": fmt.Sprintf("all:\n\techo %d\n", i),
+			})
+			er.Body.Close()
+			h.assertStatus(er, http.StatusOK)
+			if !body.OK || !body.Changed {
+				t.Fatalf("edit %d failed: %+v", i, body)
+			}
+		}
+		p, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := filepath.Base(p.FilePath.String)
+		if strings.Count(base, ".edit-") != 1 {
+			t.Errorf("expected single .edit- segment on extensionless file, got %q", base)
+		}
+	})
+
+	t.Run("zero-byte file upload persists size 0 and renders 0B", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		resp, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "empty.txt",
+			fileContent: []byte{},
+			fileType:    "text/plain",
+		})
+		resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+
+		p, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !p.FileSize.Valid || p.FileSize.Int64 != 0 {
+			t.Fatalf("expected FileSize={0,true}, got %+v", p.FileSize)
+		}
+
+		// Also verify editing a non-empty file down to 0 bytes keeps FileSize={0,true}.
+		_, pr2 := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "shrunk.txt",
+			fileContent: []byte("nonempty"),
+			fileType:    "text/plain",
+		})
+		er, _ := h.editPaste(nil, h.aliceToken, pr2.ID, map[string]string{"body": ""})
+		er.Body.Close()
+		h.assertStatus(er, http.StatusOK)
+		p2, err := h.st.GetAdmin(pr2.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !p2.FileSize.Valid || p2.FileSize.Int64 != 0 {
+			t.Fatalf("expected edited empty FileSize={0,true}, got %+v", p2.FileSize)
+		}
+
+		for _, path := range []string{"/admin", "/p/" + pr.ID, "/p/" + pr2.ID} {
+			r := h.get(aliceSession, path)
+			body := readBody(r)
+			r.Body.Close()
+			h.assertStatus(r, http.StatusOK)
+			if !strings.Contains(body, "0B") {
+				t.Errorf("%s did not display 0B for zero-byte file", path)
+			}
+		}
+	})
+
+	t.Run("non-admin owner gets 410 on share page and visibility toggle for expired paste", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		bobSession := h.loginAs("bob")
+
+		_, pr := h.createPasteAPI(h.bobToken, pasteOpts{body: "expiring"})
+		if err := h.st.SetExpiry(pr.ID, time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Non-admin owner -> 410 on share page and PUT /admin/paste/{id}
+		sr := h.get(bobSession, "/admin/paste/"+pr.ID+"/share")
+		sr.Body.Close()
+		h.assertStatus(sr, http.StatusGone)
+
+		ur, _ := http.NewRequest("PUT", h.url("/admin/paste/"+pr.ID), strings.NewReader("public=true"))
+		ur.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		uResp, err := bobSession.Do(ur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uResp.Body.Close()
+		h.assertStatus(uResp, http.StatusGone)
+
+		// Admin still succeeds on both.
+		asr := h.get(aliceSession, "/admin/paste/"+pr.ID+"/share")
+		asr.Body.Close()
+		h.assertStatus(asr, http.StatusOK)
+
+		aur, _ := http.NewRequest("PUT", h.url("/admin/paste/"+pr.ID), strings.NewReader("public=true"))
+		aur.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		auResp, err := aliceSession.Do(aur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		auResp.Body.Close()
+		h.assertStatus(auResp, http.StatusOK)
+	})
+}
+
 
 
 

@@ -104,12 +104,19 @@ func (s *Store) Create(p CreateParams) error {
 		return err
 	}
 
+	var fileSize interface{}
+	if p.FilePath != "" {
+		fileSize = p.FileSize
+	} else {
+		fileSize = nullInt(p.FileSize)
+	}
+
 	_, err = tx.Exec(`
 		INSERT INTO pastes (id, owner, title, body, filename, content_type, file_path, file_size, public, expires_at, source_token_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.Owner, nullStr(p.Title), nullStr(p.Body),
 		nullStr(p.Filename), nullStr(p.ContentType), nullStr(p.FilePath),
-		nullInt(p.FileSize), boolToInt(p.Public), expiresAt, srcToken,
+		fileSize, boolToInt(p.Public), expiresAt, srcToken,
 	)
 	if err != nil {
 		return err
@@ -271,17 +278,17 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 	var err error
 	switch {
 	case p.Owner == "" && p.SharedWith == "":
-		rows, err = s.db.Query(base+` ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Limit, p.Offset)
+		rows, err = s.db.Query(base+` ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`, p.Limit, p.Offset)
 	case p.SharedWith != "":
 		now := time.Now().UTC().Format(time.RFC3339)
 		rows, err = s.db.Query(base+`
 			WHERE p.owner=?
 			   OR (EXISTS (SELECT 1 FROM paste_shares WHERE paste_id=p.id AND username=?)
 			       AND (p.expires_at IS NULL OR p.expires_at >= ?))
-			ORDER BY p.created_at DESC LIMIT ? OFFSET ?`,
+			ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`,
 			p.SharedWith, p.SharedWith, now, p.Limit, p.Offset)
 	default:
-		rows, err = s.db.Query(base+` WHERE p.owner=? ORDER BY p.created_at DESC LIMIT ? OFFSET ?`, p.Owner, p.Limit, p.Offset)
+		rows, err = s.db.Query(base+` WHERE p.owner=? ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`, p.Owner, p.Limit, p.Offset)
 	}
 	if err != nil {
 		return nil, err
@@ -304,21 +311,40 @@ func (s *Store) List(p ListParams) ([]PasteRow, error) {
 }
 
 func (s *Store) SetPublic(id, owner string, public bool, isAdmin bool) error {
-	var res sql.Result
-	var err error
 	if isAdmin {
-		res, err = s.db.Exec(`UPDATE pastes SET public=? WHERE id=?`, boolToInt(public), id)
-	} else {
-		res, err = s.db.Exec(`UPDATE pastes SET public=? WHERE id=? AND owner=?`, boolToInt(public), id, owner)
+		res, err := s.db.Exec(`UPDATE pastes SET public=? WHERE id=?`, boolToInt(public), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var p Paste
+	err = tx.QueryRow(`SELECT id, owner, expires_at FROM pastes WHERE id=?`, id).Scan(&p.ID, &p.Owner, &p.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
+	if p.Owner != owner {
+		return ErrForbidden
 	}
-	return nil
+	if _, err := checkExpiry(&p); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE pastes SET public=? WHERE id=?`, boolToInt(public), id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Delete(id, owner string, isAdmin bool) (*Paste, error) {
@@ -728,7 +754,7 @@ func (s *Store) Update(id, requester string, isAdmin bool, params UpdateParams) 
 			SET title=?, filename=?, content_type=?, file_size=?, updated_at=?, updated_by=?
 			WHERE id=?`,
 			nullStr(params.Title), nullStr(params.Filename), nullStr(params.ContentType),
-			nullInt(params.FileSize), now, params.EditedBy, id,
+			params.FileSize, now, params.EditedBy, id,
 		)
 	}
 	if err != nil {

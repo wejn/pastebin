@@ -195,7 +195,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
     {{if gt .Page 1}}<a href="/admin?page={{sub1 .Page}}">&larr; prev</a>{{else}}<a class="disabled">&larr; prev</a>{{end}}
     <span class="pagination-info">Page</span>
     <select class="page-jump-select" title="jump to page">
-      {{range pageRange .TotalPages}}<option value="{{.}}"{{if eq . $.Page}} selected{{end}}>{{.}}</option>{{end}}
+      {{range pageRange .Page .TotalPages}}<option value="{{.}}"{{if eq . $.Page}} selected{{end}}>{{.}}</option>{{end}}
     </select>
     <span class="pagination-info">/ {{.TotalPages}}</span>
     {{if .HasMore}}<a href="/admin?page={{add1 .Page}}">next &rarr;</a>{{else}}<a class="disabled">next &rarr;</a>{{end}}
@@ -226,7 +226,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
       <span class="upload-status" id="upstatus"></span>
     </div>
     {{range .Tokens}}{{if and (eq .Kind "inbox") (not (isExpired .))}}
-    <div class="inbox-url">inbox ({{if .Label.Valid}}{{.Label.String}}{{else}}{{.Value}}{{end}}): <a href="/inbox/{{.Value}}">{{$.BaseURL}}/inbox/{{.Value}}</a></div>
+    <div class="inbox-url">inbox ({{if .Label.Valid}}{{.Label.String}}{{else}}unlabeled{{end}}): <a href="/inbox/{{.Value}}">{{$.BaseURL}}/inbox/{{.Value}}</a></div>
     {{end}}{{end}}
   </div>
   {{end}}
@@ -418,7 +418,7 @@ body.card-select-mode .card-list{padding-bottom:180px}
     {{if gt .Page 1}}<a href="/admin?page={{sub1 .Page}}">&larr; prev</a>{{else}}<a class="disabled">&larr; prev</a>{{end}}
     <span class="pagination-info">Page</span>
     <select class="page-jump-select" title="jump to page">
-      {{range pageRange .TotalPages}}<option value="{{.}}"{{if eq . $.Page}} selected{{end}}>{{.}}</option>{{end}}
+      {{range pageRange .Page .TotalPages}}<option value="{{.}}"{{if eq . $.Page}} selected{{end}}>{{.}}</option>{{end}}
     </select>
     <span class="pagination-info">/ {{.TotalPages}}</span>
     {{if .HasMore}}<a href="/admin?page={{add1 .Page}}">next &rarr;</a>{{else}}<a class="disabled">next &rarr;</a>{{end}}
