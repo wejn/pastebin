@@ -305,12 +305,17 @@ func PopFlashCookie(w http.ResponseWriter, r *http.Request, name, path, username
 }
 
 // ExtractBearer returns the raw Bearer token from the request, or "".
+// The scheme is matched case-insensitively per RFC 9110 / RFC 6750.
 func ExtractBearer(r *http.Request) string {
-	h := r.Header.Get("Authorization")
-	if !strings.HasPrefix(h, "Bearer ") {
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	if h == "" {
 		return ""
 	}
-	return strings.TrimPrefix(h, "Bearer ")
+	scheme, rest, ok := strings.Cut(h, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(rest)
 }
 
 func sign(s Session, key string) string {

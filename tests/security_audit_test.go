@@ -4711,6 +4711,89 @@ func TestSecurityAudit_Round12(t *testing.T) {
 	})
 }
 
+func TestSecurityAudit_Round13(t *testing.T) {
+	t.Run("refreshed session cookie on /p/* error responses sets Cache-Control: private, no-store", func(t *testing.T) {
+		origNow := auth.Now
+		t.Cleanup(func() { auth.Now = origNow })
+		base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+		auth.Now = func() time.Time { return base }
 
+		h := newHarnessWithSessionTTL(t, 7)
+		bobClient := h.loginAs("bob")
 
+		_, pub := h.createPasteAPI(h.aliceToken, pasteOpts{body: "v1", public: true})
+		_, owned := h.createPasteAPI(h.bobToken, pasteOpts{body: "bob owned"})
+		_, expired := h.createPasteAPI(h.bobToken, pasteOpts{body: "expired"})
+		if err := h.st.SetExpiry(expired.ID, time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
 
+		// Advance past refresh interval so every authenticated request refreshes _pbin.
+		auth.Now = func() time.Time { return base.Add(13 * time.Hour) }
+
+		cases := []struct {
+			path string
+			want int
+		}{
+			{"/p/doesnotexist", http.StatusNotFound},
+			{"/p/" + expired.ID, http.StatusGone},
+			{"/p/" + pub.ID + "?rev=1", http.StatusForbidden},
+			{"/p/" + owned.ID + "/raw?rev=bad", http.StatusBadRequest},
+		}
+		for i, tc := range cases {
+			auth.Now = func() time.Time { return base.Add(time.Duration(i+1) * 13 * time.Hour) }
+			resp := h.get(bobClient, tc.path)
+			resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Errorf("%s: status=%d, want %d", tc.path, resp.StatusCode, tc.want)
+			}
+			if ck := findCookie(resp, auth.CookieName); ck == nil {
+				t.Errorf("%s: expected refreshed session cookie", tc.path)
+			}
+			h.assertHeader(resp, "Cache-Control", "private, no-store")
+		}
+	})
+
+	t.Run("Authorization header enforces strict mutual exclusion with cookies", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		_, priv := h.createPasteAPI(h.aliceToken, pasteOpts{body: "secret", public: false})
+
+		for _, hdr := range []string{"Bearer ", "bearer invalid", "Basic dXNlcjpwYXNz"} {
+			req, _ := http.NewRequest("GET", h.url("/p/"+priv.ID), nil)
+			req.Header.Set("Authorization", hdr)
+			resp, err := aliceSession.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				t.Errorf("Authorization %q unexpectedly fell through to session cookie", hdr)
+			}
+
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			mw.WriteField("body", "nope")
+			mw.Close()
+			preq, _ := http.NewRequest("POST", h.url("/api/paste"), &buf)
+			preq.Header.Set("Content-Type", mw.FormDataContentType())
+			preq.Header.Set("Authorization", hdr)
+			presp, err := aliceSession.Do(preq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			presp.Body.Close()
+			h.assertStatus(presp, http.StatusUnauthorized)
+		}
+
+		// Lowercase "bearer" with valid API token succeeds.
+		req, _ := http.NewRequest("GET", h.url("/p/"+priv.ID), nil)
+		req.Header.Set("Authorization", "bearer "+h.aliceToken)
+		resp, err := h.client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		h.assertStatus(resp, http.StatusOK)
+	})
+}

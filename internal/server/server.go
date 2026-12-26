@@ -526,19 +526,22 @@ func (s *Server) resolveUser(w http.ResponseWriter, r *http.Request) *config.Use
 }
 
 // resolveAuth returns (user, apiTokenID, bearerThrottled).
-// Bearer auth and session cookie auth are mutually exclusive: if an
-// Authorization: Bearer header is present and fails validation, this returns
-// (nil, nil, ...) immediately without falling through to cookies.
+// Authorization header auth and session cookie auth are mutually exclusive: if
+// any non-empty Authorization header is present and does not validate as an API
+// Bearer token, this returns (nil, nil, ...) immediately without falling through
+// to cookies.
 func (s *Server) resolveAuth(w http.ResponseWriter, r *http.Request) (*config.User, *int64, bool) {
-	if raw := auth.ExtractBearer(r); raw != "" {
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
 		ipKey := rateLimitKey(s.clientIP(r))
 		if !s.bearerFailLimiter.check(ipKey) {
 			return nil, nil, true
 		}
-		if tok, err := s.tokens.Lookup(raw); err == nil && tok.Kind == store.TokenKindAPI {
-			if u, err := s.users.Get(tok.Owner); err == nil && !u.Disabled {
-				id := tok.ID
-				return u, &id, false
+		if raw := auth.ExtractBearer(r); raw != "" {
+			if tok, err := s.tokens.Lookup(raw); err == nil && tok.Kind == store.TokenKindAPI {
+				if u, err := s.users.Get(tok.Owner); err == nil && !u.Disabled {
+					id := tok.ID
+					return u, &id, false
+				}
 			}
 		}
 		s.bearerFailLimiter.record(ipKey)
@@ -557,6 +560,9 @@ func (s *Server) resolveAuth(w http.ResponseWriter, r *http.Request) (*config.Us
 	u, err := s.users.Get(sess.Username)
 	if err != nil || !auth.VerifyUser(sess, u, s.cfg.SecretKey) {
 		return nil, nil, false
+	}
+	if w != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
 	}
 	auth.RefreshSessionWithMaxAge(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL(), s.cfg.SessionMaxAge(), s.isSecureRequest(r))
 	return u, nil, false

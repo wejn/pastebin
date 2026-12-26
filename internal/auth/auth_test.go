@@ -308,3 +308,28 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		Now = func() time.Time { return base }
 	})
 }
+
+func TestExtractBearer(t *testing.T) {
+	cases := []struct {
+		header string
+		want   string
+	}{
+		{"", ""},
+		{"Bearer tok123", "tok123"},
+		{"bearer tok123", "tok123"},
+		{"BEARER tok123", "tok123"},
+		{"Bearer   tok123  ", "tok123"},
+		{"Bearer ", ""},
+		{"Bearer", ""},
+		{"Basic dXNlcjpwYXNz", ""},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("GET", "/", nil)
+		if tc.header != "" {
+			req.Header.Set("Authorization", tc.header)
+		}
+		if got := ExtractBearer(req); got != tc.want {
+			t.Errorf("ExtractBearer(%q) = %q, want %q", tc.header, got, tc.want)
+		}
+	}
+}

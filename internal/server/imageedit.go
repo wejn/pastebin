@@ -259,6 +259,7 @@ func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, us
 // serveRevisionRaw handles GET /p/{id}/raw?rev=N and /p/{id}/download?rev=N for owners/admins:
 // streams a historical revision (archived file or text body).
 func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, user *config.User, paste *store.Paste, disposition string) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if user == nil || (!user.IsAdmin && user.Username != paste.Owner) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -280,7 +281,6 @@ func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, user *
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:; frame-ancestors 'none'")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, no-store")
 	if !rev.FilePath.Valid {
 		name := paste.ID + "-v" + strconv.Itoa(rev.Rev) + ".txt"
 		if rev.Filename.Valid && rev.Filename.String != "" {
