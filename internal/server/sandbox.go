@@ -245,14 +245,8 @@ func shouldDropHTMLNode(n *html.Node) bool {
 		return false
 	}
 	switch strings.ToLower(n.Data) {
-	case "link", "base":
+	case "link", "base", "meta":
 		return true
-	case "meta":
-		for _, attr := range n.Attr {
-			if strings.EqualFold(attr.Key, "http-equiv") || strings.EqualFold(attr.Key, "charset") {
-				return true
-			}
-		}
 	}
 	return false
 }
@@ -262,11 +256,35 @@ func pruneHTMLNavNodes(parent *html.Node) {
 		next := c.NextSibling
 		if shouldDropHTMLNode(c) {
 			parent.RemoveChild(c)
+		} else if c.Type == html.ElementNode && strings.EqualFold(c.Data, "noscript") {
+			// html.Render unconditionally writes <noscript> child text nodes
+			// unescaped, which can materialize entity-encoded tags back into
+			// live elements under script-disabled sandbox CSP.
+			pruneHTMLNavNodes(c)
+			for child := c.FirstChild; child != nil; {
+				childNext := child.NextSibling
+				c.RemoveChild(child)
+				parent.InsertBefore(child, c)
+				child = childNext
+			}
+			parent.RemoveChild(c)
 		} else {
 			pruneHTMLNavNodes(c)
 		}
 		c = next
 	}
+}
+
+func hasForbiddenHTMLNode(n *html.Node) bool {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if shouldDropHTMLNode(c) || (c.Type == html.ElementNode && strings.EqualFold(c.Data, "noscript")) {
+			return true
+		}
+		if hasForbiddenHTMLNode(c) {
+			return true
+		}
+	}
+	return false
 }
 
 func stripHTMLNavigation(data []byte) ([]byte, bool) {
@@ -278,6 +296,10 @@ func stripHTMLNavigation(data []byte) ([]byte, bool) {
 	var out bytes.Buffer
 	out.Grow(len(data))
 	if err := html.Render(&out, doc); err != nil {
+		return nil, false
+	}
+	check, err := html.ParseWithOptions(bytes.NewReader(out.Bytes()), html.ParseOptionEnableScripting(false))
+	if err != nil || hasForbiddenHTMLNode(check) {
 		return nil, false
 	}
 	return out.Bytes(), true

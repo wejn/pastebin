@@ -3773,7 +3773,110 @@ mod.load_config(None)
 	})
 }
 
+func TestSecurityAudit_Round11(t *testing.T) {
+	t.Run("sandbox strips noscript entity-encoded nav tags and meta referrer", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "sandbox_r11.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		apiTok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			DatabasePath:   dbPath,
+			UploadsDir:     filepath.Join(dir, "uploads"),
+			MaxFileSize:    1 << 20,
+			SecretKey:      "test-secret-key-32-bytes-minimum!",
+			BaseURL:        "http://paste.local",
+			SandboxBaseURL: "http://sandbox.local",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		mainSrv := httptest.NewServer(srv)
+		t.Cleanup(mainSrv.Close)
+		sbSrv := httptest.NewServer(srv.SandboxHandler())
+		t.Cleanup(sbSrv.Close)
 
+		upload := func(name, ct, content string) pasteResp {
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			mw.WriteField("public", "true")
+			hdr := make(textproto.MIMEHeader)
+			hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, name))
+			hdr.Set("Content-Type", ct)
+			fw, _ := mw.CreatePart(hdr)
+			fw.Write([]byte(content))
+			mw.Close()
+			req, _ := http.NewRequest("POST", mainSrv.URL+"/api/paste", &buf)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			req.Header.Set("Authorization", "Bearer "+apiTok.Value)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("upload %s status=%d body=%s", name, resp.StatusCode, readBody(resp))
+			}
+			var pr pasteResp
+			json.NewDecoder(resp.Body).Decode(&pr)
+			return pr
+		}
 
+		// Entity-encoded tags inside <noscript> must not materialize into live tags on render.
+		nsPayload := `<!DOCTYPE html><html><body>` +
+			`<noscript>&lt;meta http-equiv="refresh" content="0;url=https://evil.example"&gt;</noscript>` +
+			`<noscript>&lt;link rel="stylesheet" href="https://evil.example/a.css"&gt;&lt;base href="https://evil.example/"&gt;</noscript>` +
+			`<p>ok</p></body></html>`
+		prNS := upload("mxss.html", "text/html", nsPayload)
+		respNS, err := http.Get(sbSrv.URL + "/p/" + prNS.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodyNS := readBody(respNS)
+		respNS.Body.Close()
+		if respNS.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d body=%s", respNS.StatusCode, bodyNS)
+		}
+		if ct := respNS.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Fatalf("expected text/html, got %q", ct)
+		}
+		lowerNS := strings.ToLower(bodyNS)
+		for _, bad := range []string{"<meta", "<link", "<base", "<noscript"} {
+			if strings.Contains(lowerNS, bad) {
+				t.Errorf("sandbox output contains unescaped %q: %s", bad, bodyNS)
+			}
+		}
 
-
+		// <meta name="referrer" content="unsafe-url"> must be stripped so Referrer-Policy: no-referrer holds.
+		refPayload := `<!DOCTYPE html><html><head><meta name="referrer" content="unsafe-url"></head><body><a href="https://evil.example">go</a></body></html>`
+		prRef := upload("ref.html", "text/html", refPayload)
+		respRef, err := http.Get(sbSrv.URL + "/p/" + prRef.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodyRef := readBody(respRef)
+		respRef.Body.Close()
+		if respRef.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d body=%s", respRef.StatusCode, bodyRef)
+		}
+		lowerRef := strings.ToLower(bodyRef)
+		if strings.Contains(lowerRef, "<meta") || strings.Contains(lowerRef, "unsafe-url") {
+			t.Errorf("sandbox output leaked meta referrer: %s", bodyRef)
+		}
+	})
+}
