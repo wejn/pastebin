@@ -2475,5 +2475,90 @@ func TestSecurityAudit_Round5(t *testing.T) {
 			t.Errorf("dirSize=0xFFFF ZIP64 trigger bypassed limit: %s", truncate(b2, 200))
 		}
 	})
+
+	t.Run("SVG and XHTML render as editable XML text and allow title/body edits", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		cases := []struct {
+			name string
+			ct   string
+			body string
+		}{
+			{"icon.svg", "image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>`},
+			{"page.xhtml", "application/xhtml+xml", `<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>`},
+		}
+		for _, tc := range cases {
+			_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+				filename: tc.name, fileContent: []byte(tc.body), fileType: tc.ct,
+			})
+			page := h.get(aliceSession, "/p/"+pr.ID)
+			html := readBody(page)
+			page.Body.Close()
+			h.assertStatus(page, http.StatusOK)
+			if strings.Contains(html, "hex dump") {
+				t.Errorf("%s rendered as hex dump instead of text", tc.name)
+			}
+			for _, want := range []string{`id="edit-toggle-btn"`, `id="hl-code"`} {
+				if !strings.Contains(html, want) {
+					t.Errorf("%s view missing %q", tc.name, want)
+				}
+			}
+			er, erBody := h.editPaste(nil, h.aliceToken, pr.ID, map[string]string{
+				"title":    "Updated " + tc.name,
+				"filename": tc.name,
+			})
+			h.assertStatus(er, http.StatusOK)
+			if !erBody.OK || !erBody.Changed {
+				t.Errorf("%s title update failed: %+v", tc.name, erBody)
+			}
+		}
+	})
+
+	t.Run("binary XHTML downgraded, binary dump.txt allows title edit with unchanged filename, and body rejects binary filename", func(t *testing.T) {
+		h := newHarness(t)
+		binData := []byte{0x00, 0x01, 0x02, 0xff, 0xfe, 0x00, 'h', 'i'}
+
+		// Binary payload claiming application/xhtml+xml -> downgraded to application/octet-stream
+		_, xh := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "fake.xhtml", fileContent: binData, fileType: "application/xhtml+xml",
+		})
+		xhRow, err := h.st.GetAdmin(xh.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if xhRow.ContentType.String != "application/octet-stream" {
+			t.Errorf("binary XHTML got ct=%q, want application/octet-stream", xhRow.ContentType.String)
+		}
+
+		// Binary payload uploaded as dump.txt allows title update when filename is unchanged,
+		// while changing filename to other.txt is still rejected with 422.
+		_, bin := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "dump.txt", fileContent: binData, fileType: "text/plain",
+		})
+		rTitle, erTitle := h.editPaste(nil, h.aliceToken, bin.ID, map[string]string{
+			"title":    "Binary Dump",
+			"filename": "dump.txt",
+		})
+		h.assertStatus(rTitle, http.StatusOK)
+		if !erTitle.OK || !erTitle.Changed {
+			t.Errorf("title-only update with unchanged dump.txt failed: %+v", erTitle)
+		}
+		rRename, _ := h.editPaste(nil, h.aliceToken, bin.ID, map[string]string{
+			"filename": "other.txt",
+		})
+		h.assertStatus(rRename, http.StatusUnprocessableEntity)
+
+		// body + binary filename rejected with 422 on both /api/paste and /inbox/{token}
+		for _, fn := range []string{"trick.zip", "fake.png"} {
+			ra, _ := h.createPasteAPI(h.aliceToken, pasteOpts{body: "hello", filename: fn})
+			ra.Body.Close()
+			h.assertStatus(ra, http.StatusUnprocessableEntity)
+
+			ri, _ := h.createPasteInbox(h.inboxToken, pasteOpts{body: "hello", filename: fn})
+			ri.Body.Close()
+			h.assertStatus(ri, http.StatusUnprocessableEntity)
+		}
+	})
 }
+
 

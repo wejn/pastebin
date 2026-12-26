@@ -730,6 +730,10 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			ext = ".bin"
 			contentType = "application/octet-stream"
 		} else if customName != "" {
+			if !isAllowedTextEditFilename(customName) {
+				jsonErr(w, http.StatusUnprocessableEntity, "filename extension is not text-based")
+				return
+			}
 			if e := safeExt(customName); e != "" {
 				ext = e
 			}
@@ -887,6 +891,10 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			ext = ".bin"
 			contentType = "application/octet-stream"
 		} else if customName != "" {
+			if !isAllowedTextEditFilename(customName) {
+				jsonErr(w, http.StatusUnprocessableEntity, "filename extension is not text-based")
+				return
+			}
 			if e := safeExt(customName); e != "" {
 				ext = e
 			}
@@ -994,13 +1002,15 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				// Guard against turning a binary or image paste into a falsely-detected text/markdown/zip paste.
-				if isTextExtension(clean) || isMarkdownPaste(clean, "") || detectHlLang(clean, "") != "" {
-					jsonErr(w, http.StatusUnprocessableEntity, "cannot rename non-text paste to a text filename")
-					return
-				}
-				if !isZipFile(paste.ContentType, paste.Filename) && isZipFile(sql.NullString{}, sql.NullString{String: clean, Valid: true}) {
-					jsonErr(w, http.StatusUnprocessableEntity, "cannot rename non-zip paste to a zip filename")
-					return
+				if clean != paste.Filename.String {
+					if isTextExtension(clean) || isMarkdownPaste(clean, "") || detectHlLang(clean, "") != "" {
+						jsonErr(w, http.StatusUnprocessableEntity, "cannot rename non-text paste to a text filename")
+						return
+					}
+					if !isZipFile(paste.ContentType, paste.Filename) && isZipFile(sql.NullString{}, sql.NullString{String: clean, Valid: true}) {
+						jsonErr(w, http.StatusUnprocessableEntity, "cannot rename non-zip paste to a zip filename")
+						return
+					}
 				}
 				newFilename = clean
 			}
@@ -3118,7 +3128,7 @@ func resolveContentType(ct, filename, filePath string) string {
 					gmt := baseCT(guessed)
 					if gmt != "" && gmt != "application/octet-stream" &&
 						!isTextContent(sql.NullString{String: gmt, Valid: true}) &&
-						gmt != "image/svg+xml" &&
+						!isInlineMarkupType(gmt) &&
 						(!isImageContent(gmt) || func() bool { _, err := probeImage(filePath); return err == nil }()) {
 						return gmt
 					}
@@ -3142,7 +3152,7 @@ func resolveContentType(ct, filename, filePath string) string {
 				gmt := baseCT(guessed)
 				if gmt != "" && gmt != "application/octet-stream" &&
 					(isTextContent(sql.NullString{String: gmt, Valid: true}) ||
-						gmt == "image/svg+xml" ||
+						isInlineMarkupType(gmt) ||
 						(isImageContent(gmt) && func() bool { _, err := probeImage(filePath); return err == nil }())) {
 					return guessed
 				}
@@ -3151,9 +3161,9 @@ func resolveContentType(ct, filename, filePath string) string {
 		return "text/plain; charset=utf-8"
 	}
 
-	// Verify claimed text/script/SVG types are actually printable text.
+	// Verify claimed text/script/SVG/XHTML/XML types are actually printable text.
 	if n > 0 && !printable && (isTextContent(sql.NullString{String: mediaType, Valid: true}) ||
-		mediaType == "image/svg+xml" ||
+		isInlineMarkupType(mediaType) ||
 		strings.HasPrefix(mediaType, "application/x-")) {
 		if sniffed != "" && !strings.HasPrefix(sniffed, "text/") && sniffed != "application/octet-stream" {
 			if !isImageContent(sniffed) {
@@ -3422,7 +3432,9 @@ func isInlineMarkupType(base string) bool {
 		base == "application/xhtml+xml" ||
 		base == "text/xml" ||
 		base == "application/xml" ||
-		base == "image/svg+xml"
+		base == "image/svg+xml" ||
+		base == "text/xsl" ||
+		strings.HasSuffix(base, "+xml")
 }
 
 // isBinaryType returns true for content types that should force a download
@@ -3460,12 +3472,14 @@ func isTextContent(ct sql.NullString) bool {
 		textTypes := map[string]bool{
 			"application/json":          true,
 			"application/xml":           true,
+			"application/xhtml+xml":     true,
 			"application/javascript":    true,
 			"application/x-sh":          true,
 			"application/x-shellscript": true,
 			"application/toml":          true,
 			"application/x-yaml":        true,
 			"application/yaml":          true,
+			"image/svg+xml":             true,
 		}
 		if textTypes[t] {
 			return true
@@ -3581,7 +3595,7 @@ func detectHlLang(filename, contentType string) string {
 		return "json"
 	case "application/javascript", "text/javascript":
 		return "javascript"
-	case "application/xml", "text/xml", "text/html":
+	case "application/xml", "application/xhtml+xml", "text/xml", "text/html", "image/svg+xml":
 		return "xml"
 	case "text/css":
 		return "css"
@@ -3664,6 +3678,7 @@ func detectHlLang(filename, contentType string) string {
 		".cfg":      "ini",
 		".conf":     "ini",
 		".xml":      "xml",
+		".xhtml":    "xml",
 		".html":     "xml",
 		".htm":      "xml",
 		".svg":      "xml",
