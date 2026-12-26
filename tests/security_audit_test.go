@@ -4246,6 +4246,112 @@ func TestSecurityAudit_Round12(t *testing.T) {
 			t.Errorf("expected normal ZIP to list hello.txt, got: %s", truncate(nbody, 300))
 		}
 	})
+
+	t.Run("inbox slow uploads do not starve API uploads and slow PUT does not block paste lock", func(t *testing.T) {
+		h := newHarness(t)
+
+		// Saturate inboxUploadSem (capacity 2) with 2 stalled POST /inbox/{token} requests.
+		var pipes []*io.PipeWriter
+		var wg sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			pr, pw := io.Pipe()
+			pipes = append(pipes, pw)
+			req, err := http.NewRequest("POST", h.url("/inbox/"+h.inboxToken), pr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=stallbound")
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resp, err := http.DefaultClient.Do(req)
+				if err == nil {
+					resp.Body.Close()
+				}
+			}()
+			if _, err := io.WriteString(pw, "--stallbound\r\nContent-Disposition: form-data; name=\"body\"\r\n\r\npartial"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+
+		// API upload must still succeed promptly while both inbox slots are held.
+		apiClient := &http.Client{Timeout: 2 * time.Second}
+		apiDone := make(chan int, 1)
+		go func() {
+			resp, err := apiClient.Do(func() *http.Request {
+				req, _ := http.NewRequest("POST", h.url("/api/paste"), strings.NewReader("body=api-ok"))
+				req.Header.Set("Authorization", "Bearer "+h.aliceToken)
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				return req
+			}())
+			if err != nil {
+				apiDone <- -1
+				return
+			}
+			resp.Body.Close()
+			apiDone <- resp.StatusCode
+		}()
+		select {
+		case code := <-apiDone:
+			if code != http.StatusOK {
+				t.Errorf("expected API upload 200 while inboxUploadSem saturated, got %d", code)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("API upload blocked by stalled inbox uploads")
+		}
+
+		for _, pw := range pipes {
+			pw.Close()
+		}
+		wg.Wait()
+
+		// Slow PUT /api/paste/{id} must not hold pasteLocks during body read.
+		_, target := h.createPasteAPI(h.aliceToken, pasteOpts{body: "lock test"})
+		putPR, putPW := io.Pipe()
+		putReq, err := http.NewRequest("PUT", h.url("/api/paste/"+target.ID), putPR)
+		if err != nil {
+			t.Fatal(err)
+		}
+		putReq.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		putReq.Header.Set("Content-Type", "multipart/form-data; boundary=putstall")
+		var putWG sync.WaitGroup
+		putWG.Add(1)
+		go func() {
+			defer putWG.Done()
+			resp, err := http.DefaultClient.Do(putReq)
+			if err == nil {
+				resp.Body.Close()
+			}
+		}()
+		if _, err := io.WriteString(putPW, "--putstall\r\nContent-Disposition: form-data; name=\"body\"\r\n\r\npartial"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(150 * time.Millisecond)
+
+		delDone := make(chan int, 1)
+		go func() {
+			delReq, _ := http.NewRequest("DELETE", h.url("/api/paste/"+target.ID), nil)
+			delReq.Header.Set("Authorization", "Bearer "+h.aliceToken)
+			resp, err := apiClient.Do(delReq)
+			if err != nil {
+				delDone <- -1
+				return
+			}
+			resp.Body.Close()
+			delDone <- resp.StatusCode
+		}()
+		select {
+		case code := <-delDone:
+			if code != http.StatusOK {
+				t.Errorf("expected DELETE 200 while PUT body stalled, got %d", code)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("DELETE blocked by stalled PUT body read")
+		}
+		putPW.Close()
+		putWG.Wait()
+	})
 }
 
 

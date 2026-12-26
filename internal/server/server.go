@@ -80,6 +80,7 @@ type Server struct {
 	bearerFailLimiter     *rateLimiter
 	bcryptSem             chan struct{}
 	uploadSem             chan struct{}
+	inboxUploadSem        chan struct{}
 	pasteLocks            [64]sync.Mutex
 	tmpls                 *template.Template
 	logger                *log.Logger
@@ -120,6 +121,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		bearerFailLimiter:     newRateLimiter(30, time.Minute, 4096),
 		bcryptSem:             make(chan struct{}, bcryptSlots),
 		uploadSem:             make(chan struct{}, 4),
+		inboxUploadSem:        make(chan struct{}, 2),
 		logger:                log.Default(),
 	}
 	if cfg.SandboxBaseURL != "" {
@@ -735,7 +737,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 		return
 	}
-	relUpload, ok := s.acquireUpload(r.Context())
+	relUpload, ok := s.acquireInboxUpload(r.Context())
 	if !ok {
 		jsonErr(w, http.StatusServiceUnavailable, "server busy, try again shortly")
 		return
@@ -1109,8 +1111,6 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	unlock := s.lockPaste(id)
-	defer unlock()
 	paste, err := s.getOwnedPaste(id, user)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
@@ -1131,6 +1131,14 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 			r.MultipartForm.RemoveAll()
 		}
 	}()
+
+	unlock := s.lockPaste(id)
+	defer unlock()
+	paste, err = s.getOwnedPaste(id, user)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
 
 	if !isEditableText(paste) {
 		if postFormHas(r, "body") {
@@ -1511,16 +1519,34 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	revNum, err := strconv.Atoi(r.PathValue("rev"))
+	if err != nil || revNum <= 0 {
+		jsonErr(w, http.StatusBadRequest, "invalid revision")
+		return
+	}
+	if _, err := s.getOwnedPaste(id, user); err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	preRev, err := s.store.GetRevision(id, revNum)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	// Acquire uploadSem before lockPaste to match apiImageUpdate lock ordering.
+	if preRev.FilePath.Valid {
+		relUpload, ok := s.acquireUpload(r.Context())
+		if !ok {
+			jsonErr(w, http.StatusServiceUnavailable, "server busy, try again shortly")
+			return
+		}
+		defer relUpload()
+	}
 	unlock := s.lockPaste(id)
 	defer unlock()
 	paste, err := s.getOwnedPaste(id, user)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
-		return
-	}
-	revNum, err := strconv.Atoi(r.PathValue("rev"))
-	if err != nil || revNum <= 0 {
-		jsonErr(w, http.StatusBadRequest, "invalid revision")
 		return
 	}
 	rev, err := s.store.GetRevision(id, revNum)
@@ -1529,6 +1555,10 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rev.FilePath.Valid {
+		if !preRev.FilePath.Valid {
+			jsonErr(w, http.StatusConflict, "revision changed, retry")
+			return
+		}
 		if !isEditableImage(paste) {
 			jsonErr(w, http.StatusUnprocessableEntity, "paste is not an editable image")
 			return
@@ -2392,6 +2422,19 @@ func (s *Server) acquireUpload(ctx context.Context) (func(), bool) {
 	select {
 	case s.uploadSem <- struct{}{}:
 		return func() { <-s.uploadSem }, true
+	case <-ctx.Done():
+		return nil, false
+	case <-timer.C:
+		return nil, false
+	}
+}
+
+func (s *Server) acquireInboxUpload(ctx context.Context) (func(), bool) {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case s.inboxUploadSem <- struct{}{}:
+		return func() { <-s.inboxUploadSem }, true
 	case <-ctx.Done():
 		return nil, false
 	case <-timer.C:

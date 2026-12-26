@@ -133,8 +133,6 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	unlock := s.lockPaste(id)
-	defer unlock()
 	paste, err := s.getOwnedPaste(id, user)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
@@ -197,6 +195,18 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	unlock := s.lockPaste(id)
+	defer unlock()
+	paste, err = s.getOwnedPaste(id, user)
+	if err != nil {
+		jsonErr(w, storeStatus(err), err.Error())
+		return
+	}
+	if !isEditableImage(paste) {
+		jsonErr(w, http.StatusUnprocessableEntity, "paste is not an editable image")
+		return
+	}
+
 	filename := filenameForImageType(paste.Filename.String, paste.ID, ct)
 	newRev, err := s.swapPasteFile(paste, user, data, ct, acceptedImageUploads[ct], filename, paste.Title.String)
 	if err != nil {
@@ -214,13 +224,8 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 
 // restoreImageRevision restores a file-backed revision by copying its archive
 // into place (the archive itself stays, so history remains intact).
+// Caller holds uploadSem (acquired before lockPaste to preserve lock ordering).
 func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, user *config.User, paste *store.Paste, rev *store.Revision) {
-	relUpload, ok := s.acquireUpload(r.Context())
-	if !ok {
-		jsonErr(w, http.StatusServiceUnavailable, "server busy, try again shortly")
-		return
-	}
-	defer relUpload()
 	data, err := os.ReadFile(rev.FilePath.String)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "cannot read revision file")
