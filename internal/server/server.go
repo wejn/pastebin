@@ -919,7 +919,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		p.ExpiresAt = time.Now().Add(time.Duration(ttlDays) * 24 * time.Hour)
 	}
 	if err := s.store.Create(p); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	stored = true
@@ -1109,7 +1109,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		p.ExpiresAt = time.Now().Add(time.Duration(ttlDays) * 24 * time.Hour)
 	}
 	if err := s.store.Create(p); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	stored = true
@@ -1125,7 +1125,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	paste, err := s.getOwnedPaste(id, user)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	relUpload, ok := s.acquireUpload(r.Context())
@@ -1154,7 +1154,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	paste, err = s.getOwnedPaste(id, user)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 
@@ -1226,7 +1226,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 			SaveRevision: false,
 		})
 		if err != nil {
-			jsonErr(w, storeStatus(err), err.Error())
+			s.writeStoreErrJSON(w, err)
 			return
 		}
 
@@ -1333,7 +1333,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 			SaveRevision: false,
 		})
 		if err != nil {
-			jsonErr(w, storeStatus(err), err.Error())
+			s.writeStoreErrJSON(w, err)
 			return
 		}
 		jsonOK(w, map[string]interface{}{
@@ -1410,7 +1410,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		if newFilePath != nil {
 			os.Remove(*newFilePath)
 		}
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	if oldFilePath != "" {
@@ -1439,7 +1439,7 @@ func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	paste, err := s.store.Delete(id, user.Username, user.IsAdmin)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	if fi := paste.FileInfo(); fi != nil {
@@ -1458,7 +1458,7 @@ func (s *Server) apiRevisionList(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if _, err := s.getOwnedPaste(id, user); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	revs, err := s.store.ListRevisions(id)
@@ -1489,12 +1489,12 @@ func (s *Server) apiRevisionsPurge(w http.ResponseWriter, r *http.Request) {
 	unlock := s.lockPaste(id)
 	defer unlock()
 	if _, err := s.getOwnedPaste(id, user); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	files, err := s.store.DeleteRevisions(id, user.Username, user.IsAdmin)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	for _, f := range files {
@@ -1510,7 +1510,7 @@ func (s *Server) apiRevisionGet(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if _, err := s.getOwnedPaste(id, user); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	revNum, err := strconv.Atoi(r.PathValue("rev"))
@@ -1520,7 +1520,7 @@ func (s *Server) apiRevisionGet(w http.ResponseWriter, r *http.Request) {
 	}
 	rev, err := s.store.GetRevision(id, revNum)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	jsonOK(w, map[string]interface{}{
@@ -1547,12 +1547,12 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.getOwnedPaste(id, user); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	preRev, err := s.store.GetRevision(id, revNum)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	// Acquire uploadSem before lockPaste to match apiImageUpdate lock ordering.
@@ -1568,12 +1568,12 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	paste, err := s.getOwnedPaste(id, user)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	rev, err := s.store.GetRevision(id, revNum)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	if rev.FilePath.Valid {
@@ -1638,7 +1638,7 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		if newFilePath != nil {
 			os.Remove(*newFilePath)
 		}
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	if oldFilePath != "" {
@@ -1680,7 +1680,7 @@ func (s *Server) apiShareAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	pasteID := r.PathValue("id")
 	if err := s.store.AddShare(pasteID, user.Username, grantee, user.IsAdmin); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	cnt, _ := s.store.CountShares(pasteID)
@@ -1694,7 +1694,7 @@ func (s *Server) apiShareRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	pasteID := r.PathValue("id")
 	if err := s.store.RemoveShare(pasteID, user.Username, r.PathValue("username"), user.IsAdmin); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	cnt, _ := s.store.CountShares(pasteID)
@@ -1708,7 +1708,7 @@ func (s *Server) apiShareList(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if _, err := s.getOwnedPaste(id, user); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	users, err := s.store.ListShares(id)
@@ -1728,7 +1728,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	paste, user, err := s.getPasteWithUser(id, w, r)
 	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	type pasteView struct {
@@ -1888,7 +1888,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		if revNum < view.CurrentRev {
 			rev, err := s.store.GetRevision(id, revNum)
 			if err != nil {
-				http.Error(w, err.Error(), storeStatus(err))
+				s.writeStoreErrHTTP(w, err)
 				return
 			}
 			view.ViewingRev = revNum
@@ -1944,7 +1944,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			} else {
 				prevRev, err := s.store.GetRevision(id, view.PrevRev)
 				if err != nil {
-					http.Error(w, err.Error(), storeStatus(err))
+					s.writeStoreErrHTTP(w, err)
 					return
 				}
 				fromLabel = fmt.Sprintf("rev %d", prevRev.Rev)
@@ -1956,7 +1956,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		} else {
 			prevRev, err := s.store.GetRevision(id, view.Revisions[0].Rev)
 			if err != nil {
-				http.Error(w, err.Error(), storeStatus(err))
+				s.writeStoreErrHTTP(w, err)
 				return
 			}
 			fromLabel = fmt.Sprintf("rev %d", prevRev.Rev)
@@ -2022,7 +2022,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 	paste, user, err := s.getPasteWithUser(r.PathValue("id"), w, r)
 	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	if r.URL.Query().Has("rev") {
@@ -2131,7 +2131,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 	paste, user, err := s.getPasteWithUser(r.PathValue("id"), w, r)
 	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	if r.URL.Query().Has("rev") {
@@ -2203,7 +2203,7 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
 	paste, user, err := s.getPasteWithUser(r.PathValue("id"), w, r)
 	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 
@@ -2819,7 +2819,7 @@ func (s *Server) adminUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetPublic(id, user.Username, truthy(pubVal), user.IsAdmin); err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	jsonOK(w, map[string]bool{"ok": true})
@@ -2835,7 +2835,7 @@ func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	paste, err := s.store.Delete(id, user.Username, user.IsAdmin)
 	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	if fi := paste.FileInfo(); fi != nil {
@@ -2864,7 +2864,7 @@ func (s *Server) adminExtend(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if err := s.store.ExtendExpiry(id, user.Username, days, user.IsAdmin); err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	http.Redirect(w, r, "/admin", http.StatusFound)
@@ -2877,7 +2877,7 @@ func (s *Server) adminUnexpire(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if err := s.store.ClearExpiry(id, user.Username, user.IsAdmin); err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	http.Redirect(w, r, "/admin", http.StatusFound)
@@ -2893,7 +2893,7 @@ func (s *Server) adminSharePage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	p, err := s.getOwnedPaste(id, user)
 	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	shares, err := s.store.ListShares(id)
@@ -2940,7 +2940,7 @@ func (s *Server) adminShareAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if err := s.store.AddShare(id, user.Username, grantee, user.IsAdmin); err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	http.Redirect(w, r, "/admin/paste/"+id+"/share", http.StatusFound)
@@ -2954,7 +2954,7 @@ func (s *Server) adminShareRemove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	grantee := r.PathValue("username")
 	if err := s.store.RemoveShare(id, user.Username, grantee, user.IsAdmin); err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	http.Redirect(w, r, "/admin/paste/"+id+"/share", http.StatusFound)
@@ -3060,7 +3060,7 @@ func (s *Server) adminTokenRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.tokens.Revoke(id, user.Username, user.IsAdmin); err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	http.Redirect(w, r, "/admin/tokens", http.StatusFound)
@@ -3233,7 +3233,7 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.users.SetPassword(target, hash); err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 
@@ -3267,7 +3267,7 @@ func (s *Server) adminUserToggleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	isAdmin := truthy(r.PostFormValue("admin"))
 	if err := s.users.SetAdmin(target, isAdmin); err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	http.Redirect(w, r, "/admin/users", http.StatusFound)
@@ -3289,7 +3289,7 @@ func (s *Server) adminUserDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	paths, err := s.users.Disable(target)
 	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	for _, p := range paths {
@@ -4169,19 +4169,32 @@ func isImageContent(contentType string) bool {
 	return ct != "image/svg+xml"
 }
 
-func storeStatus(err error) int {
-	switch err {
-	case store.ErrNotFound:
-		return http.StatusNotFound
-	case store.ErrForbidden:
-		return http.StatusForbidden
-	case store.ErrExpired:
-		return http.StatusGone
-	case store.ErrInvalid:
-		return http.StatusBadRequest
+func (s *Server) storeErrResponse(err error) (int, string) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return http.StatusNotFound, store.ErrNotFound.Error()
+	case errors.Is(err, store.ErrForbidden):
+		return http.StatusForbidden, store.ErrForbidden.Error()
+	case errors.Is(err, store.ErrExpired):
+		return http.StatusGone, store.ErrExpired.Error()
+	case errors.Is(err, store.ErrInvalid):
+		return http.StatusBadRequest, store.ErrInvalid.Error()
+	case errors.Is(err, store.ErrLastAdmin):
+		return http.StatusBadRequest, store.ErrLastAdmin.Error()
 	default:
-		return http.StatusInternalServerError
+		s.logger.Printf("internal error: %v", err)
+		return http.StatusInternalServerError, "internal server error"
 	}
+}
+
+func (s *Server) writeStoreErrJSON(w http.ResponseWriter, err error) {
+	code, msg := s.storeErrResponse(err)
+	jsonErr(w, code, msg)
+}
+
+func (s *Server) writeStoreErrHTTP(w http.ResponseWriter, err error) {
+	code, msg := s.storeErrResponse(err)
+	http.Error(w, msg, code)
 }
 
 func truthy(s string) bool {

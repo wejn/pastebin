@@ -12,6 +12,7 @@ var ErrNotFound = errors.New("not found")
 var ErrForbidden = errors.New("forbidden")
 var ErrExpired = errors.New("expired")
 var ErrInvalid = errors.New("invalid request")
+var ErrLastAdmin = errors.New("cannot remove the last active admin")
 
 type Paste struct {
 	ID          string
@@ -217,7 +218,7 @@ func (s *Store) GetPublic(id string) (*Paste, error) {
 		return nil, err
 	}
 	if !p.Public {
-		return nil, ErrForbidden
+		return nil, ErrNotFound
 	}
 	return checkExpiry(p)
 }

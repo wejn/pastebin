@@ -173,7 +173,7 @@ func (s *Server) sandboxPreview(w http.ResponseWriter, r *http.Request) {
 	} else {
 		paste, err = s.store.GetPublic(id)
 		if err != nil {
-			http.Error(w, err.Error(), storeStatus(err))
+			s.writeStoreErrHTTP(w, err)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-cache")

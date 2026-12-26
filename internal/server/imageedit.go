@@ -178,7 +178,7 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	paste, err := s.getOwnedPaste(id, user)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	if !isEditableImage(paste) {
@@ -242,7 +242,7 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	paste, err = s.getOwnedPaste(id, user)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	if !isEditableImage(paste) {
@@ -253,7 +253,7 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 	filename := filenameForImageType(paste.Filename.String, paste.ID, ct)
 	newRev, err := s.swapPasteFile(paste, user, data, ct, acceptedImageUploads[ct], filename, paste.Title.String)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	jsonOK(w, map[string]interface{}{
@@ -293,7 +293,7 @@ func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, us
 	}
 	newRev, err := s.swapPasteFileFromReader(paste, user, f, ct, ext, rev.Filename.String, rev.Title.String)
 	if err != nil {
-		jsonErr(w, storeStatus(err), err.Error())
+		s.writeStoreErrJSON(w, err)
 		return
 	}
 	jsonOK(w, map[string]interface{}{
@@ -320,7 +320,7 @@ func (s *Server) serveRevisionRaw(w http.ResponseWriter, r *http.Request, user *
 	}
 	rev, err := s.store.GetRevision(paste.ID, revNum)
 	if err != nil {
-		http.Error(w, err.Error(), storeStatus(err))
+		s.writeStoreErrHTTP(w, err)
 		return
 	}
 	if disposition == "attachment" {

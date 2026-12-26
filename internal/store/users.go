@@ -107,19 +107,42 @@ func (s *UserStore) SetPassword(username, newHash string) error {
 }
 
 func (s *UserStore) SetAdmin(username string, isAdmin bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var curAdmin, curDisabled int
+	err = tx.QueryRow(`SELECT admin, disabled FROM users WHERE username=?`, username).Scan(&curAdmin, &curDisabled)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && curDisabled == 1) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !isAdmin && curAdmin == 1 {
+		var otherAdmins int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE admin=1 AND disabled=0 AND username != ?`, username).Scan(&otherAdmins); err != nil {
+			return err
+		}
+		if otherAdmins == 0 {
+			return ErrLastAdmin
+		}
+	}
+
 	admin := 0
 	if isAdmin {
 		admin = 1
 	}
-	res, err := s.db.Exec(`UPDATE users SET admin=? WHERE username=? AND disabled=0`, admin, username)
+	res, err := tx.Exec(`UPDATE users SET admin=? WHERE username=? AND disabled=0`, admin, username)
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // Disable marks the user disabled, nulls the password, clears admin privilege,
@@ -131,6 +154,24 @@ func (s *UserStore) Disable(username string) ([]string, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+
+	var curAdmin, curDisabled int
+	err = tx.QueryRow(`SELECT admin, disabled FROM users WHERE username=?`, username).Scan(&curAdmin, &curDisabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if curAdmin == 1 && curDisabled == 0 {
+		var otherAdmins int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE admin=1 AND disabled=0 AND username != ?`, username).Scan(&otherAdmins); err != nil {
+			return nil, err
+		}
+		if otherAdmins == 0 {
+			return nil, ErrLastAdmin
+		}
+	}
 
 	// Collect current paste files and archived revision files before deleting pastes.
 	rows, err := tx.Query(`

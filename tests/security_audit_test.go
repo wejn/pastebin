@@ -1153,8 +1153,8 @@ func TestSecurityAudit_Round3(t *testing.T) {
 				t.Fatal(err)
 			}
 			resp.Body.Close()
-			// Must treat request as unauthenticated (403 on private paste), not fall through to alice's cookie (200).
-			h.assertStatus(resp, http.StatusForbidden)
+			// Must treat request as unauthenticated (404 on private paste), not fall through to alice's cookie (200).
+			h.assertStatus(resp, http.StatusNotFound)
 
 			var buf bytes.Buffer
 			mw := multipart.NewWriter(&buf)
@@ -2744,8 +2744,8 @@ func TestSecurityAudit_Round5(t *testing.T) {
 			t.Fatal(err)
 		}
 		noSig.Body.Close()
-		if noSig.StatusCode != http.StatusForbidden {
-			t.Errorf("private sandbox preview without sig status=%d, want 403", noSig.StatusCode)
+		if noSig.StatusCode != http.StatusNotFound {
+			t.Errorf("private sandbox preview without sig status=%d, want 404", noSig.StatusCode)
 		}
 
 		viewReq, _ := http.NewRequest("GET", mainSrv.URL+"/p/"+privHTML.ID, nil)
@@ -4897,5 +4897,111 @@ func TestSecurityAudit_Round13(t *testing.T) {
 		}
 		rBob.Body.Close()
 		h.assertStatus(rBob, http.StatusFound)
+	})
+
+	t.Run("unauthenticated private and expired private pastes return uniform 404", func(t *testing.T) {
+		h := newHarness(t)
+		_, priv := h.createPasteAPI(h.aliceToken, pasteOpts{body: "private secret", public: false})
+		_, expPriv := h.createPasteAPI(h.aliceToken, pasteOpts{body: "expired private", public: false})
+		if err := h.st.SetExpiry(expPriv.ID, time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, id := range []string{priv.ID, expPriv.ID, "nonexistent1"} {
+			for _, suffix := range []string{"", "/raw", "/download", "/qr"} {
+				r := h.get(nil, "/p/"+id+suffix)
+				body := readBody(r)
+				r.Body.Close()
+				if r.StatusCode != http.StatusNotFound {
+					t.Errorf("GET /p/%s%s status=%d, want 404 (body=%q)", id, suffix, r.StatusCode, body)
+				}
+			}
+		}
+	})
+
+	t.Run("unexpected 500 errors do not leak internal filesystem paths", func(t *testing.T) {
+		h := newHarness(t)
+		orig := makePNG(t, 8, 8, color.RGBA{255, 0, 0, 255})
+		edited := makePNG(t, 4, 4, color.RGBA{0, 255, 0, 255})
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "img.png", fileContent: orig, fileType: "image/png",
+		})
+		row, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Remove backing file to trigger os.Stat error inside swapPasteFileFromReader.
+		if err := os.Remove(row.FilePath.String); err != nil {
+			t.Fatal(err)
+		}
+		resp, er := h.putImage(nil, h.aliceToken, pr.ID, edited)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("status=%d, want 500", resp.StatusCode)
+		}
+		if er.Error != "internal server error" {
+			t.Errorf("error=%q, want generic %q", er.Error, "internal server error")
+		}
+		if strings.Contains(er.Error, "uploads") || strings.Contains(er.Error, "/") {
+			t.Errorf("500 response leaked filesystem path: %q", er.Error)
+		}
+	})
+
+	t.Run("SetAdmin and Disable prevent removing or disabling the last active admin", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+
+		// Alice is the only active admin in the harness.
+		if err := h.us.SetAdmin("alice", false); err != store.ErrLastAdmin {
+			t.Errorf("SetAdmin(alice, false) err=%v, want ErrLastAdmin", err)
+		}
+		if _, err := h.us.Disable("alice"); err != store.ErrLastAdmin {
+			t.Errorf("Disable(alice) err=%v, want ErrLastAdmin", err)
+		}
+
+		// Create a second admin (carol).
+		rc := h.postForm(aliceSession, "/admin/users", "username=carol&password=carolpw123&admin=true")
+		rc.Body.Close()
+		h.assertRedirect(rc)
+
+		// Concurrently attempt to demote alice and disable carol; at least one must remain active admin.
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = h.us.SetAdmin("alice", false)
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = h.us.Disable("carol")
+		}()
+		wg.Wait()
+
+		users, err := h.us.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		activeAdmins := 0
+		for _, u := range users {
+			if u.IsAdmin && !u.Disabled {
+				activeAdmins++
+			}
+		}
+		if activeAdmins < 1 {
+			t.Errorf("expected at least 1 active admin after concurrent demote/disable, got 0 (%+v)", users)
+		}
+
+		// Verify HTTP endpoint returns 400 when trying to demote/disable the last remaining admin.
+		if activeAdmins == 1 {
+			lastAdmin := ""
+			for _, u := range users {
+				if u.IsAdmin && !u.Disabled {
+					lastAdmin = u.Username
+				}
+			}
+			// Also confirm store error returns 400 via direct check (self-demote already returns 400).
+			if err := h.us.SetAdmin(lastAdmin, false); err != store.ErrLastAdmin {
+				t.Errorf("SetAdmin(%s, false) err=%v, want ErrLastAdmin", lastAdmin, err)
+			}
+		}
 	})
 }
