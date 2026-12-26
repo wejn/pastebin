@@ -3647,6 +3647,132 @@ func TestSecurityAudit_Round9(t *testing.T) {
 	})
 }
 
+func TestSecurityAudit_Round10(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	cliPath, err := filepath.Abs("../pbin-cli")
+	if err != nil {
+		t.Fatalf("abs pbin-cli: %v", err)
+	}
+	h := newHarness(t)
+
+	t.Run("interactive edit preserves temp file on upload failure and deletes on success", func(t *testing.T) {
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "original", public: true})
+
+		// Fake editor script that replaces content with "edited-by-test".
+		editorScript := filepath.Join(t.TempDir(), "fake-editor.sh")
+		if err := os.WriteFile(editorScript, []byte("#!/bin/sh\nprintf 'edited-by-test' > \"$1\"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Failure case: wrong token -> GET /raw succeeds (public paste), PUT /api/paste/{id} returns 401 -> temp file preserved.
+		failCmd := exec.Command("python3", "-c", fmt.Sprintf(`
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("pbin_cli", %q)
+spec = importlib.util.spec_from_loader("pbin_cli", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+os.environ["VISUAL"] = ""
+os.environ["EDITOR"] = %q
+sys.stdin = type("FakeTTY", (), {"isatty": lambda self: True})()
+class Args:
+    id = %q
+    file = None
+    title = None
+    filename = None
+mod.cmd_edit(Args(), %q, "bad-token")
+`, cliPath, editorScript, pr.ID, h.srv.URL))
+		failOut, failErr := failCmd.CombinedOutput()
+		if failErr == nil {
+			t.Fatalf("expected non-zero exit on failed PUT, got output: %s", string(failOut))
+		}
+		rePath := regexp.MustCompile(`edited content preserved at (\S+)`)
+		m := rePath.FindStringSubmatch(string(failOut))
+		if m == nil {
+			t.Fatalf("expected preserved temp path message on failure, got: %s", string(failOut))
+		}
+		preservedPath := m[1]
+		t.Cleanup(func() { os.Remove(preservedPath) })
+		data, err := os.ReadFile(preservedPath)
+		if err != nil {
+			t.Fatalf("preserved temp file %q unreadable: %v", preservedPath, err)
+		}
+		if string(data) != "edited-by-test" {
+			t.Errorf("preserved temp file content = %q, want %q", string(data), "edited-by-test")
+		}
+
+		// Success case: valid token -> temp file is removed after HTTP 200.
+		okCmd := exec.Command("python3", "-c", fmt.Sprintf(`
+import importlib.machinery, importlib.util, os, sys, tempfile
+loader = importlib.machinery.SourceFileLoader("pbin_cli", %q)
+spec = importlib.util.spec_from_loader("pbin_cli", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+orig_ntf = tempfile.NamedTemporaryFile
+created = []
+def tracking_ntf(*args, **kwargs):
+    f = orig_ntf(*args, **kwargs)
+    created.append(f.name)
+    return f
+tempfile.NamedTemporaryFile = tracking_ntf
+os.environ["VISUAL"] = ""
+os.environ["EDITOR"] = %q
+sys.stdin = type("FakeTTY", (), {"isatty": lambda self: True})()
+class Args:
+    id = %q
+    file = None
+    title = None
+    filename = None
+mod.cmd_edit(Args(), %q, %q)
+assert len(created) == 1
+assert not os.path.exists(created[0]), f"temp file leaked on success: {created[0]}"
+`, cliPath, editorScript, pr.ID, h.srv.URL, h.aliceToken))
+		okOut, okErr := okCmd.CombinedOutput()
+		if okErr != nil {
+			t.Fatalf("expected success on valid interactive edit: %v\n%s", okErr, string(okOut))
+		}
+	})
+
+	t.Run("share rejects -a and -r together", func(t *testing.T) {
+		cmd := exec.Command("python3", cliPath, "share", "abc123", "-a", "bob", "-r", "carol")
+		cmd.Env = append(os.Environ(), "PBIN_URL="+h.srv.URL, "PBIN_TOKEN="+h.aliceToken)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected non-zero exit for share -a and -r together, got: %s", string(out))
+		}
+		if !strings.Contains(string(out), "not allowed with argument") {
+			t.Errorf("expected mutually exclusive error, got: %s", string(out))
+		}
+	})
+
+	t.Run("unknown default instance in rc exits non-zero clearly", func(t *testing.T) {
+		rcPath := filepath.Join(t.TempDir(), "rc")
+		rc := "default = missing\n\n[real]\nPBIN_URL=https://paste.example\nPBIN_TOKEN=tok123456789012345\n"
+		if err := os.WriteFile(rcPath, []byte(rc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("python3", "-c", fmt.Sprintf(`
+import importlib.machinery, importlib.util, os
+for k in ("PBIN_URL", "PBIN_TOKEN", "PBIN_INBOX_TOKEN"):
+    os.environ.pop(k, None)
+os.environ["PBIN_RC"] = %q
+loader = importlib.machinery.SourceFileLoader("pbin_cli", %q)
+spec = importlib.util.spec_from_loader("pbin_cli", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+mod.load_config(None)
+`, rcPath, cliPath))
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected non-zero exit for unknown default instance, got: %s", string(out))
+		}
+		if !strings.Contains(string(out), "unknown default instance 'missing'") {
+			t.Errorf("unexpected error output: %s", string(out))
+		}
+	})
+}
+
 
 
 

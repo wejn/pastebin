@@ -165,6 +165,9 @@ def load_config(instance=None):
     if instance is None:
         # Pick the explicit default, or the sole instance, or fall back to "default".
         if default_name:
+            if default_name not in instances:
+                available = ", ".join(instances) if instances else "none"
+                die(f"unknown default instance '{default_name}' (available: {available})")
             target = default_name
         elif len(instances) == 1:
             target = next(iter(instances))
@@ -457,6 +460,7 @@ def cmd_edit(args, url, token):
     if args.filename is not None:
         fields["filename"] = args.filename
 
+    tmp_path = None
     has_body = False
     if args.file and args.file != "-":
         path = Path(args.file)
@@ -482,6 +486,8 @@ def cmd_edit(args, url, token):
         status, raw, headers = fetch_raw(f"{url}/p/{_seg(args.id)}/raw", token)
         if status != 200:
             die(f"cannot fetch paste {args.id}: HTTP {status}")
+        if len(raw) > 2 * 1024 * 1024:
+            die(f"paste {args.id} is too large for text edit (max 2 MB)")
         try:
             original = raw.decode("utf-8")
         except UnicodeDecodeError:
@@ -497,24 +503,33 @@ def cmd_edit(args, url, token):
                 suffix = ext
 
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+        try:
+            parts = shlex.split(editor) or ["vi"]
+        except ValueError as e:
+            die(f"invalid editor command: {e}")
+
         with tempfile.NamedTemporaryFile(mode="w+", suffix=suffix, encoding="utf-8", newline="", delete=False) as tf:
             tf.write(original)
             tmp_path = tf.name
         try:
-            parts = shlex.split(editor) or ["vi"]
             cmd = parts + [tmp_path]
             rc = subprocess.call(cmd)
             if rc != 0:
                 die(f"editor exited with status {rc}")
             with open(tmp_path, encoding="utf-8", newline="") as ef:
                 edited = ef.read()
-        finally:
+        except BaseException:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+            raise
 
         if edited == original:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
             print(f"{args.id} unchanged")
             return
         fields["body"] = edited
@@ -524,9 +539,22 @@ def cmd_edit(args, url, token):
         die("nothing to update")
 
     body, ct = multipart_body(fields)
-    status, resp = api_request("PUT", f"{url}/api/paste/{_seg(args.id)}", token, body, ct)
+    try:
+        status, resp = api_request("PUT", f"{url}/api/paste/{_seg(args.id)}", token, body, ct)
+    except BaseException:
+        if tmp_path:
+            print(f"pbin: edited content preserved at {tmp_path}", file=sys.stderr)
+        raise
     if status != 200:
+        if tmp_path:
+            print(f"pbin: edited content preserved at {tmp_path}", file=sys.stderr)
         die(f"server error {status}: {resp.get('error', resp)}")
+
+    if tmp_path:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
 
     if resp.get("changed") is False:
         print(f"{args.id} unchanged (v{resp.get('rev', 1)})")
@@ -690,10 +718,11 @@ def parse_edit(argv):
 def parse_share(argv):
     p = argparse.ArgumentParser(prog="pbin share", add_help=True)
     p.add_argument("id", help="paste ID")
-    p.add_argument("-a", "--add", metavar="USER", dest="add_user",
-                   help="grant access to USER")
-    p.add_argument("-r", "--remove", metavar="USER", dest="remove_user",
-                   help="revoke access from USER")
+    grp = p.add_mutually_exclusive_group()
+    grp.add_argument("-a", "--add", metavar="USER", dest="add_user",
+                     help="grant access to USER")
+    grp.add_argument("-r", "--remove", metavar="USER", dest="remove_user",
+                     help="revoke access from USER")
     return p.parse_args(argv)
 
 
