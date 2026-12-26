@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/zip"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -29,6 +30,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +86,7 @@ type Server struct {
 	inboxUploadSem        chan struct{}
 	sandboxSem            chan struct{}
 	renderSem             chan struct{}
+	diffSem               chan struct{}
 	pasteLocks            [64]sync.Mutex
 	tmpls                 *template.Template
 	logger                *log.Logger
@@ -128,6 +131,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		inboxUploadSem:        make(chan struct{}, 2),
 		sandboxSem:            make(chan struct{}, 8),
 		renderSem:             make(chan struct{}, 8),
+		diffSem:               make(chan struct{}, 4),
 		logger:                log.Default(),
 	}
 	if cfg.SandboxBaseURL != "" {
@@ -1972,7 +1976,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		if tooLarge {
 			view.DiffTooLarge = true
 		} else {
-			relRender, ok := s.acquireRender(r.Context())
+			relRender, ok := s.acquireDiff(r.Context())
 			if !ok {
 				http.Error(w, "server busy, try again shortly", http.StatusServiceUnavailable)
 				return
@@ -2331,16 +2335,13 @@ func (l *rateLimiter) pruneLocked(now, cutoff time.Time) {
 	for k, ts := range l.attempts {
 		entries = append(entries, entry{key: k, count: len(ts), last: ts[len(ts)-1]})
 	}
-	// Partial selection via simple sort (runs only when map hits maxKeys).
-	for i := 0; i < evict && i < len(entries); i++ {
-		best := i
-		for j := i + 1; j < len(entries); j++ {
-			if entries[j].count < entries[best].count ||
-				(entries[j].count == entries[best].count && entries[j].last.Before(entries[best].last)) {
-				best = j
-			}
+	slices.SortFunc(entries, func(a, b entry) int {
+		if c := cmp.Compare(a.count, b.count); c != 0 {
+			return c
 		}
-		entries[i], entries[best] = entries[best], entries[i]
+		return a.last.Compare(b.last)
+	})
+	for i := 0; i < evict && i < len(entries); i++ {
 		delete(l.attempts, entries[i].key)
 	}
 }
@@ -2517,6 +2518,22 @@ func (s *Server) acquireRender(ctx context.Context) (func(), bool) {
 	}
 }
 
+func (s *Server) acquireDiff(ctx context.Context) (func(), bool) {
+	if s.diffSem == nil {
+		return func() {}, true
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case s.diffSem <- struct{}{}:
+		return func() { <-s.diffSem }, true
+	case <-ctx.Done():
+		return nil, false
+	case <-timer.C:
+		return nil, false
+	}
+}
+
 func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	ipKey := rateLimitKey(s.clientIP(r))
@@ -2629,7 +2646,7 @@ func extractLeadingURL(s string) (foundURL, suffix string, ok bool) {
 		return "", "", false
 	}
 	parsed, err := url.Parse(u)
-	if err != nil || parsed.Host == "" {
+	if err != nil || parsed.Hostname() == "" {
 		return "", "", false
 	}
 	return u, rest, true

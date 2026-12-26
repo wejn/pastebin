@@ -171,6 +171,38 @@ func TestRenderAndEditSemaphoreContention(t *testing.T) {
 	if recOK.Code != http.StatusOK {
 		t.Errorf("PUT apiUpdate after releasing uploadSem status=%d, want 200", recOK.Code)
 	}
+
+	// Owner diff uses diffSem, so saturating renderSem must not block it.
+	srv.renderSem <- struct{}{}
+	reqDiffOK := httptest.NewRequest("GET", "http://paste.local/p/mdtest1234?diff=1", nil)
+	reqDiffOK.Header.Set("Authorization", "Bearer "+tok.Value)
+	recDiffOK := httptest.NewRecorder()
+	srv.ServeHTTP(recDiffOK, reqDiffOK)
+	<-srv.renderSem
+	if recDiffOK.Code != http.StatusOK {
+		t.Errorf("GET diff while renderSem full status=%d, want 200", recDiffOK.Code)
+	}
+
+	// Saturate diffSem -> diff returns 503; release -> 200.
+	srv.diffSem = make(chan struct{}, 1)
+	srv.diffSem <- struct{}{}
+	ctx, cancel = context.WithTimeout(context.Background(), 50*time.Millisecond)
+	reqDiffBusy := httptest.NewRequest("GET", "http://paste.local/p/mdtest1234?diff=1", nil).WithContext(ctx)
+	reqDiffBusy.Header.Set("Authorization", "Bearer "+tok.Value)
+	recDiffBusy := httptest.NewRecorder()
+	srv.ServeHTTP(recDiffBusy, reqDiffBusy)
+	cancel()
+	if recDiffBusy.Code != http.StatusServiceUnavailable {
+		t.Errorf("GET diff while diffSem full status=%d, want 503", recDiffBusy.Code)
+	}
+	<-srv.diffSem
+	reqDiffAfter := httptest.NewRequest("GET", "http://paste.local/p/mdtest1234?diff=1", nil)
+	reqDiffAfter.Header.Set("Authorization", "Bearer "+tok.Value)
+	recDiffAfter := httptest.NewRecorder()
+	srv.ServeHTTP(recDiffAfter, reqDiffAfter)
+	if recDiffAfter.Code != http.StatusOK {
+		t.Errorf("GET diff after releasing diffSem status=%d, want 200", recDiffAfter.Code)
+	}
 }
 
 func TestFormatContentDispositionAndExtractLeadingURL(t *testing.T) {
@@ -180,12 +212,36 @@ func TestFormatContentDispositionAndExtractLeadingURL(t *testing.T) {
 		t.Errorf("formatContentDisposition = %q, want %q", got, want)
 	}
 
-	for _, bad := range []string{"http://", "https://", "http:// not-a-host", "https:///only-path"} {
+	for _, bad := range []string{"http://", "https://", "http:// not-a-host", "https:///only-path", "http://:80", "https://user@", "http://user@:8080/foo"} {
 		if u, _, ok := extractLeadingURL(bad); ok {
 			t.Errorf("extractLeadingURL(%q) unexpectedly accepted %q", bad, u)
 		}
 	}
 	if u, rest, ok := extractLeadingURL("https://example.com/path trailing"); !ok || u != "https://example.com/path" || rest != " trailing" {
 		t.Errorf("extractLeadingURL valid got (%q, %q, %v)", u, rest, ok)
+	}
+	if u, rest, ok := extractLeadingURL("http://[::1]:8080/path ok"); !ok || u != "http://[::1]:8080/path" || rest != " ok" {
+		t.Errorf("extractLeadingURL IPv6 got (%q, %q, %v)", u, rest, ok)
+	}
+}
+
+func TestRateLimiterPruneEvictionOrder(t *testing.T) {
+	rl := newRateLimiter(10, time.Minute, 8)
+	for i := 0; i < 5; i++ {
+		rl.record("hot")
+	}
+	for _, k := range []string{"k1", "k2", "k3", "k4", "k5", "k6", "k7"} {
+		rl.record(k)
+	}
+	// Adding one more key hits maxKeys=8 and triggers pruneLocked.
+	rl.record("k8")
+
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if _, ok := rl.attempts["hot"]; !ok {
+		t.Errorf("expected highest-count key %q to survive eviction", "hot")
+	}
+	if len(rl.attempts) > 8 {
+		t.Errorf("expected len(attempts) <= 8 after prune, got %d", len(rl.attempts))
 	}
 }
