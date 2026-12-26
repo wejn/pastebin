@@ -4352,6 +4352,123 @@ func TestSecurityAudit_Round12(t *testing.T) {
 		putPW.Close()
 		putWG.Wait()
 	})
+
+	t.Run("binary MIME promotion bypass closed, code extension view/edit unified, and rename resets stale content-type", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+
+		// 1. Binary NUL payload named payload.md with non-allowlisted / allowlisted MIME types.
+		binData := []byte{0x00, 0x01, 0x02, '#', ' ', 'n', 'o', 't', ' ', 'm', 'd', 0x00}
+		for _, ct := range []string{"application/vnd.custom", "application/sql"} {
+			_, bp := h.createPasteAPI(h.aliceToken, pasteOpts{
+				filename:    "payload.md",
+				fileContent: binData,
+				fileType:    ct,
+				public:      true,
+			})
+			viewResp := h.get(aliceSession, "/p/"+bp.ID)
+			viewBody := readBody(viewResp)
+			viewResp.Body.Close()
+			h.assertStatus(viewResp, http.StatusOK)
+			if !strings.Contains(viewBody, "00000000:") {
+				t.Errorf("ct=%q: expected hex dump for binary payload.md", ct)
+			}
+			if strings.Contains(viewBody, `id="md-body"`) {
+				t.Errorf("ct=%q: binary payload.md must not render as Markdown", ct)
+			}
+			if strings.Contains(viewBody, `id="edit-toggle-btn"`) {
+				t.Errorf("ct=%q: binary payload.md must not show edit button", ct)
+			}
+
+			rawResp := h.get(nil, "/p/"+bp.ID+"/raw")
+			rawResp.Body.Close()
+			h.assertHeader(rawResp, "Content-Disposition", "attachment")
+
+			editResp, _ := h.editPaste(nil, h.aliceToken, bp.ID, map[string]string{"body": "overwrite"})
+			h.assertStatus(editResp, http.StatusUnprocessableEntity)
+		}
+
+		// 2. Printable code files with ambiguous system MIME types render as text and populate edit textarea.
+		codeCases := []struct {
+			filename string
+			ct       string
+			content  string
+		}{
+			{"prog.m", "application/vnd.wolfram.mathematica.package", "int main() { return 0; }"},
+			{"app.php", "application/x-httpd-php", "<?php echo 1; ?>"},
+		}
+		for _, tc := range codeCases {
+			_, cp := h.createPasteAPI(h.aliceToken, pasteOpts{
+				filename:    tc.filename,
+				fileContent: []byte(tc.content),
+				fileType:    tc.ct,
+				public:      true,
+			})
+			viewResp := h.get(aliceSession, "/p/"+cp.ID)
+			viewBody := readBody(viewResp)
+			viewResp.Body.Close()
+			h.assertStatus(viewResp, http.StatusOK)
+			if strings.Contains(viewBody, "00000000:") {
+				t.Errorf("%s: expected text view, got hex dump", tc.filename)
+			}
+			if !strings.Contains(viewBody, `id="edit-toggle-btn"`) {
+				t.Errorf("%s: expected edit button", tc.filename)
+			}
+			wantTextarea := `<textarea id="edit-body" spellcheck="false">`
+			idx := strings.Index(viewBody, wantTextarea)
+			if idx < 0 {
+				t.Fatalf("%s: missing edit-body textarea", tc.filename)
+			}
+			rest := viewBody[idx+len(wantTextarea):]
+			endIdx := strings.Index(rest, "</textarea>")
+			if endIdx < 0 || strings.TrimSpace(rest[:endIdx]) == "" {
+				t.Errorf("%s: edit-body textarea must be populated with source content, got %q", tc.filename, rest[:min(len(rest), 80)])
+			}
+			rawResp := h.get(nil, "/p/"+cp.ID+"/raw")
+			rawResp.Body.Close()
+			h.assertHeader(rawResp, "Content-Disposition", "inline")
+			h.assertHeader(rawResp, "Content-Type", "text/plain; charset=utf-8")
+		}
+
+		// 3. Renaming HTML / Markdown to extensionless or unknown extension resets Content-Type.
+		_, htmlPr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "page.html",
+			fileContent: []byte("<h1>hello</h1>"),
+			fileType:    "text/html",
+			public:      true,
+		})
+		rHtml, _ := h.editPaste(nil, h.aliceToken, htmlPr.ID, map[string]string{"filename": "notes"})
+		h.assertStatus(rHtml, http.StatusOK)
+		hp, err := h.st.GetAdmin(htmlPr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hp.ContentType.String != "text/plain; charset=utf-8" {
+			t.Errorf("page.html -> notes ct = %q, want text/plain; charset=utf-8", hp.ContentType.String)
+		}
+
+		_, mdPr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename:    "doc.md",
+			fileContent: []byte("# heading"),
+			fileType:    "text/markdown",
+			public:      true,
+		})
+		rMd, _ := h.editPaste(nil, h.aliceToken, mdPr.ID, map[string]string{"filename": "notes.foo"})
+		h.assertStatus(rMd, http.StatusOK)
+		mp, err := h.st.GetAdmin(mdPr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mp.ContentType.String != "text/plain; charset=utf-8" {
+			t.Errorf("doc.md -> notes.foo ct = %q, want text/plain; charset=utf-8", mp.ContentType.String)
+		}
+		mdView := h.get(aliceSession, "/p/"+mdPr.ID)
+		mdViewBody := readBody(mdView)
+		mdView.Body.Close()
+		if strings.Contains(mdViewBody, `id="md-body"`) {
+			t.Errorf("renamed notes.foo must not render as Markdown")
+		}
+	})
 }
 
 

@@ -1271,8 +1271,12 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, http.StatusUnprocessableEntity, "filename extension is not text-based")
 				return
 			}
+			fallbackCT := newCT
+			if strings.ToLower(filepath.Ext(clean)) != strings.ToLower(filepath.Ext(paste.Filename.String)) {
+				fallbackCT = "text/plain; charset=utf-8"
+			}
 			newFilename = clean
-			newCT = resolveEditedContentType(newFilename, newCT)
+			newCT = resolveEditedContentType(newFilename, fallbackCT)
 		}
 	}
 	if !hasBody && !postFormHas(r, "title") && !postFormHas(r, "filename") {
@@ -1792,10 +1796,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			paste.FileContent = sql.NullString{String: zipListing(paste.FilePath.String), Valid: true}
 			paste.IsZipListing = true
 		} else {
-			looksLikeText := isTextContent(paste.ContentType)
-			if !looksLikeText && paste.Filename.Valid && canPromoteTextExtension(paste.ContentType) {
-				looksLikeText = isTextExtension(paste.Filename.String)
-			}
+			looksLikeText := isTextPaste(paste.ContentType, paste.Filename)
 			if looksLikeText {
 				if paste.FileSize.Valid && paste.FileSize.Int64 > maxInlineRenderBytes {
 					inlineTooLarge = true
@@ -2593,11 +2594,7 @@ func detectPasteRowURL(p store.PasteRow) string {
 		if isImageContent(ct) || isZipFile(p.ContentType, p.Filename) {
 			return ""
 		}
-		looksLikeText := isTextContent(p.ContentType)
-		if !looksLikeText && p.Filename.Valid && canPromoteTextExtension(p.ContentType) {
-			looksLikeText = isTextExtension(p.Filename.String)
-		}
-		if !looksLikeText {
+		if !isTextPaste(p.ContentType, p.Filename) {
 			return ""
 		}
 		fn := ""
@@ -3477,10 +3474,11 @@ func resolveContentType(ct, filename, filePath string) string {
 		return "text/plain; charset=utf-8"
 	}
 
-	// Verify claimed text/script/SVG/XHTML/XML types are actually printable text.
+	// Verify claimed text/script/SVG/XHTML/XML and promotable types are actually printable text.
 	if n > 0 && !printable && (isTextContent(sql.NullString{String: mediaType, Valid: true}) ||
 		isInlineMarkupType(mediaType) ||
-		strings.HasPrefix(mediaType, "application/x-")) {
+		strings.HasPrefix(mediaType, "application/x-") ||
+		canPromoteTextExtension(sql.NullString{String: mediaType, Valid: true})) {
 		if sniffed != "" && !strings.HasPrefix(sniffed, "text/") && sniffed != "application/octet-stream" {
 			if !isImageContent(sniffed) {
 				return sniffed
@@ -3745,27 +3743,53 @@ func zipListing(path string) string {
 	return sb.String()
 }
 
+// promotableTextMIMETypes are ambiguous non-text/* media types commonly emitted
+// by browsers, system mailcap, or CLI tools for plain-text source files.
+var promotableTextMIMETypes = map[string]bool{
+	"application/x-ruby":                       true,
+	"application/x-perl":                       true,
+	"application/x-python":                     true,
+	"application/x-python-code":                true,
+	"application/x-httpd-php":                  true,
+	"application/x-php":                        true,
+	"application/x-sh":                         true,
+	"application/x-shellscript":                true,
+	"application/x-csh":                        true,
+	"application/x-tcl":                        true,
+	"application/x-awk":                        true,
+	"application/x-tex":                        true,
+	"application/x-latex":                      true,
+	"application/sql":                          true,
+	"application/ecmascript":                   true,
+	"application/x-javascript":                 true,
+	"application/vnd.wolfram.mathematica.package": true,
+}
+
 // canPromoteTextExtension reports whether a paste's content type permits
 // falling back to filename-extension text heuristics. Stored binary types
-// (including downgraded application/octet-stream) must never be promoted back
-// to text solely because of a filename like payload.md or fake.txt.
+// (including downgraded application/octet-stream and unknown MIME types)
+// must never be promoted back to text solely because of a filename like payload.md.
 func canPromoteTextExtension(ct sql.NullString) bool {
 	if !ct.Valid || strings.TrimSpace(ct.String) == "" {
 		return true
 	}
-	t := baseCT(ct.String)
-	if t == "application/octet-stream" ||
-		t == "application/pdf" ||
-		t == "application/zip" ||
-		t == "application/x-zip-compressed" ||
-		t == "application/x-zip" ||
-		t == "multipart/x-zip" ||
-		strings.HasPrefix(t, "image/") ||
-		strings.HasPrefix(t, "video/") ||
-		strings.HasPrefix(t, "audio/") {
+	return promotableTextMIMETypes[baseCT(ct.String)]
+}
+
+// isTextPaste reports whether a file-backed paste should be rendered and edited
+// as text. Shared by pasteShow, pasteRaw heuristics, detectPasteRowURL,
+// isEditableText, and isPasteRowEditable so display and editing stay in lockstep.
+func isTextPaste(ct, filename sql.NullString) bool {
+	if ct.Valid && isImageContent(ct.String) {
 		return false
 	}
-	return true
+	if isZipFile(ct, filename) {
+		return false
+	}
+	if isTextContent(ct) {
+		return true
+	}
+	return filename.Valid && canPromoteTextExtension(ct) && isTextExtension(filename.String)
 }
 
 func isInlineMarkupType(base string) bool {
@@ -3841,11 +3865,15 @@ func isTextExtension(filename string) bool {
 	ext := strings.ToLower(filepath.Ext(filename))
 	textExts := map[string]bool{
 		".txt": true, ".md": true, ".markdown": true,
-		".go": true, ".py": true, ".rb": true, ".js": true, ".ts": true,
-		".rs": true, ".c": true, ".cpp": true, ".h": true, ".java": true,
+		".go": true, ".py": true, ".rb": true, ".js": true, ".mjs": true, ".cjs": true, ".ts": true, ".tsx": true, ".jsx": true,
+		".rs": true, ".c": true, ".cpp": true, ".cc": true, ".cxx": true, ".h": true, ".hpp": true, ".cs": true,
+		".java": true, ".kt": true, ".swift": true, ".scala": true,
+		".lua": true, ".pl": true, ".pm": true, ".r": true, ".m": true, ".php": true, ".vb": true,
 		".sh": true, ".bash": true, ".zsh": true, ".fish": true,
 		".yaml": true, ".yml": true, ".toml": true, ".json": true,
-		".xml": true, ".html": true, ".css": true, ".sql": true,
+		".xml": true, ".xhtml": true, ".html": true, ".htm": true, ".svg": true,
+		".css": true, ".scss": true, ".less": true, ".sql": true,
+		".ex": true, ".exs": true, ".erl": true, ".hrl": true, ".zig": true, ".graphql": true,
 		".mod": true, ".sum": true, ".lock": true, ".env": true,
 		".conf": true, ".cfg": true, ".ini": true, ".diff": true,
 		".patch": true, ".log": true, ".csv": true, ".tf": true,
@@ -3857,7 +3885,7 @@ func isTextExtension(filename string) bool {
 	// No extension or bare filenames like "Makefile", "Dockerfile"
 	base := strings.ToLower(filepath.Base(filename))
 	noExtText := map[string]bool{
-		"makefile": true, "dockerfile": true, "readme": true,
+		"makefile": true, "gnumakefile": true, "dockerfile": true, "readme": true,
 		"license": true, "changelog": true, "gemfile": true,
 		"procfile": true,
 	}
@@ -4196,20 +4224,7 @@ func sanitizeFilename(raw string) string {
 
 func isEditableText(p *store.Paste) bool {
 	if p.FilePath.Valid {
-		ct := ""
-		if p.ContentType.Valid {
-			ct = p.ContentType.String
-		}
-		if isImageContent(ct) || isZipFile(p.ContentType, p.Filename) {
-			return false
-		}
-		if isTextContent(p.ContentType) {
-			return true
-		}
-		if p.Filename.Valid && canPromoteTextExtension(p.ContentType) && (isTextExtension(p.Filename.String) || detectHlLang(p.Filename.String, ct) != "") {
-			return true
-		}
-		return false
+		return isTextPaste(p.ContentType, p.Filename)
 	}
 	if p.Body.Valid {
 		return isPrintableText(p.Body.String)
@@ -4222,20 +4237,7 @@ func isPasteRowEditable(p store.PasteRow) bool {
 		if p.FileSize.Valid && p.FileSize.Int64 > maxInlineRenderBytes {
 			return false
 		}
-		ct := ""
-		if p.ContentType.Valid {
-			ct = p.ContentType.String
-		}
-		if isImageContent(ct) || isZipFile(p.ContentType, p.Filename) {
-			return false
-		}
-		if isTextContent(p.ContentType) {
-			return true
-		}
-		if p.Filename.Valid && canPromoteTextExtension(p.ContentType) && (isTextExtension(p.Filename.String) || detectHlLang(p.Filename.String, ct) != "") {
-			return true
-		}
-		return false
+		return isTextPaste(p.ContentType, p.Filename)
 	}
 	if p.Body.Valid {
 		if len(p.Body.String) > maxInlineRenderBytes {
