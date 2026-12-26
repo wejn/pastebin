@@ -596,6 +596,7 @@ async function bulkDelete() {
   for (const row of rows) {
     const id = row.dataset.id;
     const r = await fetch('/api/paste/'+id, {method:'DELETE'});
+    if (r.status === 401) { location.href = '/admin/login'; return; }
     if (r.ok) {
       ok++;
       // uncheck before removing so browsers don't snapshot checked state on detach
@@ -672,6 +673,7 @@ async function bulkShare() {
     const id = row.dataset.id;
     const headers = {'Content-Type':'application/x-www-form-urlencoded'};
     const r = await fetch('/api/paste/'+id+'/share', {method:'POST', headers, body:'username='+encodeURIComponent(user)});
+    if (r.status === 401) { location.href = '/admin/login'; return; }
     if (r.ok) {
       ok++;
       try {
@@ -694,6 +696,7 @@ async function bulkUnshare() {
   for (const row of rows) {
     const id = row.dataset.id;
     const r = await fetch('/api/paste/'+id+'/share/'+encodeURIComponent(user), {method:'DELETE'});
+    if (r.status === 401) { location.href = '/admin/login'; return; }
     if (r.ok) {
       ok++;
       try {

@@ -5230,4 +5230,28 @@ func TestSecurityAudit_Round13(t *testing.T) {
 			t.Errorf("legacy binary rename set file_size=%d, want NULL", got.FileSize.Int64)
 		}
 	})
+
+	t.Run("admin.html bulk mutation functions redirect to login on 401", func(t *testing.T) {
+		adminBytes, err := os.ReadFile("../internal/server/templates/admin.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		adminHTML := string(adminBytes)
+		for _, fn := range []string{"async function bulkDelete()", "async function bulkSetPublic(pub)", "async function bulkShare()", "async function bulkUnshare()"} {
+			idx := strings.Index(adminHTML, fn)
+			if idx < 0 {
+				t.Fatalf("missing %s in admin.html", fn)
+			}
+			end := strings.Index(adminHTML[idx+len(fn):], "\nasync function ")
+			var body string
+			if end < 0 {
+				body = adminHTML[idx:]
+			} else {
+				body = adminHTML[idx : idx+len(fn)+end]
+			}
+			if !strings.Contains(body, "if (r.status === 401) { location.href = '/admin/login'; return; }") {
+				t.Errorf("%s missing 401 redirect to /admin/login", fn)
+			}
+		}
+	})
 }
