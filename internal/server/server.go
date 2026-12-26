@@ -517,6 +517,7 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid inbox token", http.StatusNotFound)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.render(w, "inbox.html", map[string]interface{}{
 		"Token":    raw,
@@ -1463,9 +1464,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !paste.Public {
-		w.Header().Set("Cache-Control", "private, no-store")
-	}
+	w.Header().Set("Cache-Control", "private, no-store")
 
 	const maxInlineRenderBytes = 2 * 1024 * 1024
 	inlineTooLarge := false
@@ -1689,8 +1688,11 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		s.serveRevisionRaw(w, r, user, paste, "inline")
 		return
 	}
-	if !paste.Public {
+	if !paste.Public || user != nil || len(w.Header().Values("Set-Cookie")) > 0 {
 		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		w.Header().Add("Vary", "Cookie")
+		w.Header().Add("Vary", "Authorization")
 	}
 
 	// Text body takes priority (legacy body-column pastes)
@@ -1787,8 +1789,11 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !paste.Public {
+	if !paste.Public || user != nil || len(w.Header().Values("Set-Cookie")) > 0 {
 		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		w.Header().Add("Vary", "Cookie")
+		w.Header().Add("Vary", "Authorization")
 	}
 
 	if !paste.FilePath.Valid {
@@ -1844,7 +1849,7 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
-	paste, err := s.getPaste(r.PathValue("id"), w, r)
+	paste, user, err := s.getPasteWithUser(r.PathValue("id"), w, r)
 	if err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
@@ -1871,14 +1876,18 @@ func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="qr-%s-%s.png"`, paste.ID, target))
-	if !paste.Public {
+	if !paste.Public || user != nil || len(w.Header().Values("Set-Cookie")) > 0 {
 		w.Header().Set("Cache-Control", "private, no-store")
 	} else if s.cfg.BaseURL != "" {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Add("Vary", "Cookie")
+		w.Header().Add("Vary", "Authorization")
 	} else {
 		w.Header().Set("Cache-Control", "private, max-age=300")
 		w.Header().Add("Vary", "Host")
 		w.Header().Add("Vary", "X-Forwarded-Proto")
+		w.Header().Add("Vary", "Cookie")
+		w.Header().Add("Vary", "Authorization")
 	}
 	w.Write(png)
 }
@@ -2880,6 +2889,7 @@ func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) *config.U
 }
 
 func (s *Server) requireBearerWithToken(w http.ResponseWriter, r *http.Request) (*config.User, *int64) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	u, tokenID, throttled := s.resolveAuth(w, r)
 	if u != nil {
 		return u, tokenID

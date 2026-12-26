@@ -1793,3 +1793,77 @@ assert any(not (h._context.verify_flags & ssl.VERIFY_X509_STRICT) for h in mod._
 	})
 }
 
+func TestSecurityAudit_Round4(t *testing.T) {
+	t.Run("shared-cache leakage prevented on public paste, QR, inbox, and API", func(t *testing.T) {
+		origNow := auth.Now
+		t.Cleanup(func() { auth.Now = origNow })
+		base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		auth.Now = func() time.Time { return base }
+
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		_, pub := h.createPasteAPI(h.aliceToken, pasteOpts{body: "public body", public: true})
+		_, _ = h.editPaste(nil, h.aliceToken, pub.ID, map[string]string{"body": "public body v2"})
+
+		// Public /p/{id} always private, no-store (anon and owner)
+		for _, c := range []*http.Client{nil, aliceSession} {
+			r := h.get(c, "/p/"+pub.ID)
+			r.Body.Close()
+			h.assertStatus(r, http.StatusOK)
+			h.assertHeader(r, "Cache-Control", "private, no-store")
+		}
+
+		// Public /p/{id}/qr unauthenticated -> public max-age=3600 with Vary: Cookie, Authorization
+		qrAnon := h.get(nil, "/p/"+pub.ID+"/qr")
+		qrAnon.Body.Close()
+		h.assertStatus(qrAnon, http.StatusOK)
+		h.assertHeader(qrAnon, "Cache-Control", "public, max-age=3600")
+		varyVals := strings.Join(qrAnon.Header.Values("Vary"), ", ")
+		if !strings.Contains(varyVals, "Cookie") || !strings.Contains(varyVals, "Authorization") {
+			t.Errorf("anon public QR Vary = %q, want Cookie and Authorization", varyVals)
+		}
+
+		// Advance time to trigger sliding session refresh on /qr
+		auth.Now = func() time.Time { return base.Add(13 * time.Hour) }
+		qrAuth := h.get(aliceSession, "/p/"+pub.ID+"/qr")
+		qrAuth.Body.Close()
+		h.assertStatus(qrAuth, http.StatusOK)
+		if qrAuth.Header.Get("Set-Cookie") == "" {
+			t.Errorf("expected Set-Cookie refresh on /qr after 13h")
+		}
+		h.assertHeader(qrAuth, "Cache-Control", "private, no-store")
+
+		// Authenticated /raw and /download on public paste -> private, no-store; anon -> Vary headers
+		for _, suf := range []string{"/raw", "/download"} {
+			rAuth := h.get(aliceSession, "/p/"+pub.ID+suf)
+			rAuth.Body.Close()
+			h.assertStatus(rAuth, http.StatusOK)
+			h.assertHeader(rAuth, "Cache-Control", "private, no-store")
+
+			rAnon := h.get(nil, "/p/"+pub.ID+suf)
+			rAnon.Body.Close()
+			h.assertStatus(rAnon, http.StatusOK)
+			v := strings.Join(rAnon.Header.Values("Vary"), ", ")
+			if !strings.Contains(v, "Cookie") || !strings.Contains(v, "Authorization") {
+				t.Errorf("anon public %s Vary = %q, want Cookie and Authorization", suf, v)
+			}
+		}
+
+		// /inbox/{token} and authenticated API JSON endpoints -> private, no-store
+		rInbox := h.get(nil, "/inbox/"+h.inboxToken)
+		rInbox.Body.Close()
+		h.assertStatus(rInbox, http.StatusOK)
+		h.assertHeader(rInbox, "Cache-Control", "private, no-store")
+
+		for _, apiPath := range []string{
+			"/api/paste/" + pub.ID + "/revisions",
+			"/api/paste/" + pub.ID + "/revisions/1",
+			"/api/paste/" + pub.ID + "/share",
+		} {
+			r := h.getBearer(h.aliceToken, apiPath)
+			r.Body.Close()
+			h.assertStatus(r, http.StatusOK)
+			h.assertHeader(r, "Cache-Control", "private, no-store")
+		}
+	})
+}
