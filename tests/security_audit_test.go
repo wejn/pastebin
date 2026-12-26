@@ -4044,6 +4044,30 @@ func TestSecurityAudit_Round11(t *testing.T) {
 			t.Errorf("paste visibility changed despite 401")
 		}
 	})
+
+	t.Run("POST handlers ignore URL query parameters", func(t *testing.T) {
+		h := newHarness(t)
+
+		// POST /admin/login with credentials in query string and empty body -> 401
+		r1 := h.postForm(h.client(), "/admin/login?username=alice&password=alicepw", "")
+		r1.Body.Close()
+		h.assertStatus(r1, http.StatusUnauthorized)
+		if ck := findCookie(r1, auth.CookieName); ck != nil {
+			t.Errorf("login succeeded from URL query parameters")
+		}
+
+		// POST /api/paste with body/public in query string and empty body -> 422
+		req2, _ := http.NewRequest("POST", h.url("/api/paste?body=fromquery&public=true"), nil)
+		req2.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r2, err := h.client().Do(req2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r2.Body.Close()
+		h.assertStatus(r2, http.StatusUnprocessableEntity)
+	})
 }
+
 
 

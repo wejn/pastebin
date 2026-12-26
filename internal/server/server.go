@@ -757,13 +757,13 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	title := sanitizeTextMeta(r.FormValue("title"))
+	title := sanitizeTextMeta(postFormValue(r, "title"))
 	if utf8.RuneCountInString(title) > maxTitleRunes {
 		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
 		return
 	}
 
-	ttlDays, ok := parseTTLDays(r.FormValue("ttl_days"))
+	ttlDays, ok := parseTTLDays(postFormValue(r, "ttl_days"))
 	if !ok {
 		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("ttl_days must be between 0 and %d", maxTTLDays))
 		return
@@ -786,7 +786,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	mf, mh, merr := r.FormFile("file")
-	bodyText := r.FormValue("body")
+	bodyText := postFormValue(r, "body")
 
 	switch {
 	case merr == nil:
@@ -844,7 +844,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 			return
 		}
-		customName := sanitizeFilename(r.FormValue("filename"))
+		customName := sanitizeFilename(postFormValue(r, "filename"))
 		ext := ".txt"
 		printable := isPrintableText(bodyText)
 		if !printable {
@@ -945,13 +945,13 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	title := sanitizeTextMeta(r.FormValue("title"))
+	title := sanitizeTextMeta(postFormValue(r, "title"))
 	if utf8.RuneCountInString(title) > maxTitleRunes {
 		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
 		return
 	}
 
-	ttlDays, ok := parseTTLDays(r.FormValue("ttl_days"))
+	ttlDays, ok := parseTTLDays(postFormValue(r, "ttl_days"))
 	if !ok {
 		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("ttl_days must be between 0 and %d", maxTTLDays))
 		return
@@ -974,7 +974,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	mf, mh, merr := r.FormFile("file")
-	bodyText := r.FormValue("body")
+	bodyText := postFormValue(r, "body")
 
 	switch {
 	case merr == nil:
@@ -1034,7 +1034,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 			return
 		}
-		customName := sanitizeFilename(r.FormValue("filename"))
+		customName := sanitizeFilename(postFormValue(r, "filename"))
 		ext := ".txt"
 		printable := isPrintableText(bodyText)
 		if !printable {
@@ -1088,7 +1088,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		ContentType:   contentType,
 		FilePath:      filePath,
 		FileSize:      fileSize,
-		Public:        truthy(r.FormValue("public")),
+		Public:        truthy(postFormValue(r, "public")),
 		SourceTokenID: tokenID,
 	}
 	if ttlDays > 0 {
@@ -1611,7 +1611,7 @@ func (s *Server) apiShareAdd(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "cannot parse form")
 		return
 	}
-	grantee := strings.TrimSpace(r.FormValue("username"))
+	grantee := strings.TrimSpace(r.PostFormValue("username"))
 	if grantee == "" {
 		jsonErr(w, http.StatusBadRequest, "username required")
 		return
@@ -2409,8 +2409,8 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "login.html", map[string]interface{}{"Error": "invalid request", "Nonce": cspNonce(r)})
 		return
 	}
-	username := r.FormValue("username")
-	password := r.FormValue("password")
+	username := r.PostFormValue("username")
+	password := r.PostFormValue("password")
 
 	rateUser := strings.ToLower(username)
 	if !config.ValidUsername(username) {
@@ -2736,7 +2736,7 @@ func (s *Server) adminExtend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	days, err := strconv.Atoi(r.FormValue("days"))
+	days, err := strconv.Atoi(r.PostFormValue("days"))
 	if err != nil || days <= 0 || days > maxTTLDays {
 		http.Error(w, "invalid days", http.StatusBadRequest)
 		return
@@ -2808,7 +2808,7 @@ func (s *Server) adminShareAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	grantee := strings.TrimSpace(r.FormValue("username"))
+	grantee := strings.TrimSpace(r.PostFormValue("username"))
 	if grantee == "" {
 		http.Error(w, "username required", http.StatusBadRequest)
 		return
@@ -2880,7 +2880,7 @@ func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	owner := r.FormValue("owner")
+	owner := r.PostFormValue("owner")
 	if owner == "" {
 		owner = user.Username
 	}
@@ -2893,18 +2893,18 @@ func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown user", http.StatusBadRequest)
 		return
 	}
-	kind := store.TokenKind(r.FormValue("kind"))
+	kind := store.TokenKind(r.PostFormValue("kind"))
 	if kind != store.TokenKindAPI && kind != store.TokenKindInbox {
 		http.Error(w, "invalid kind", http.StatusBadRequest)
 		return
 	}
-	label := sanitizeTextMeta(r.FormValue("label"))
+	label := sanitizeTextMeta(r.PostFormValue("label"))
 	if utf8.RuneCountInString(label) > maxLabelRunes {
 		http.Error(w, fmt.Sprintf("label too long (max %d characters)", maxLabelRunes), http.StatusBadRequest)
 		return
 	}
 	var expiresAt *time.Time
-	if exp := strings.TrimSpace(r.FormValue("expires_at")); exp != "" {
+	if exp := strings.TrimSpace(r.PostFormValue("expires_at")); exp != "" {
 		t, err := time.Parse("2006-01-02", exp)
 		if err != nil {
 			http.Error(w, "invalid expires_at (use YYYY-MM-DD)", http.StatusBadRequest)
@@ -2961,9 +2961,9 @@ func (s *Server) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	username := strings.TrimSpace(r.FormValue("username"))
-	password := r.FormValue("password")
-	isAdmin := truthy(r.FormValue("admin"))
+	username := strings.TrimSpace(r.PostFormValue("username"))
+	password := r.PostFormValue("password")
+	isAdmin := truthy(r.PostFormValue("admin"))
 
 	renderErr := func(msg string) {
 		users, _ := s.users.List()
@@ -3071,7 +3071,7 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "too many password change attempts, try again later", http.StatusTooManyRequests)
 			return
 		}
-		current := r.FormValue("current_password")
+		current := r.PostFormValue("current_password")
 		relCur, ok := s.acquireBcrypt(r.Context())
 		if !ok {
 			http.Error(w, "server busy, try again shortly", http.StatusTooManyRequests)
@@ -3086,7 +3086,7 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	newPw := r.FormValue("new_password")
+	newPw := r.PostFormValue("new_password")
 	if len(newPw) < 8 {
 		s.renderUsersOrProfile(w, r, user, target, "password must be at least 8 characters")
 		return
@@ -3095,7 +3095,7 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 		s.renderUsersOrProfile(w, r, user, target, "password must be at most 72 bytes")
 		return
 	}
-	if newPw != r.FormValue("confirm_password") {
+	if newPw != r.PostFormValue("confirm_password") {
 		s.renderUsersOrProfile(w, r, user, target, "passwords do not match")
 		return
 	}
@@ -3144,7 +3144,7 @@ func (s *Server) adminUserToggleAdmin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	isAdmin := truthy(r.FormValue("admin"))
+	isAdmin := truthy(r.PostFormValue("admin"))
 	if err := s.users.SetAdmin(target, isAdmin); err != nil {
 		http.Error(w, err.Error(), storeStatus(err))
 		return
@@ -4078,6 +4078,11 @@ func postFormField(r *http.Request, key string) (string, bool) {
 func postFormHas(r *http.Request, key string) bool {
 	_, ok := postFormField(r, key)
 	return ok
+}
+
+func postFormValue(r *http.Request, key string) string {
+	v, _ := postFormField(r, key)
+	return v
 }
 
 func sanitizeTextMeta(raw string) string {
