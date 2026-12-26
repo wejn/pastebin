@@ -2231,4 +2231,94 @@ func TestSecurityAudit_Round4(t *testing.T) {
 			t.Errorf("expected sanitized token label %q in %+v", "toklabelx", toks)
 		}
 	})
+
+	t.Run("self-share rejected, disable missing user returns 404, concurrent ExtendExpiry atomic, flash cleared on logout", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		bobSession := h.loginAs("bob")
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "mine"})
+
+		// Self-share via API -> 400
+		sreq, _ := http.NewRequest("POST", h.url("/api/paste/"+pr.ID+"/share"), strings.NewReader("username=alice"))
+		sreq.Header.Set("Authorization", "Bearer "+h.aliceToken)
+		sreq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		sr, err := http.DefaultClient.Do(sreq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sr.Body.Close()
+		h.assertStatus(sr, http.StatusBadRequest)
+
+		// Self-share via admin UI -> 400
+		sr2 := h.postForm(aliceSession, "/admin/paste/"+pr.ID+"/share", "username=alice")
+		sr2.Body.Close()
+		h.assertStatus(sr2, http.StatusBadRequest)
+		if cnt, _ := h.st.CountShares(pr.ID); cnt != 0 {
+			t.Errorf("share count after self-share attempts = %d, want 0", cnt)
+		}
+
+		// Disable nonexistent user -> 404
+		dr := h.postForm(aliceSession, "/admin/users/doesnotexist/disable", "")
+		dr.Body.Close()
+		h.assertStatus(dr, http.StatusNotFound)
+
+		// Concurrent ExtendExpiry (+5d, +5d) preserves both extensions (~+10d)
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := h.st.ExtendExpiry(pr.ID, "alice", 5, false); err != nil {
+					errs <- err
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("concurrent ExtendExpiry error: %v", err)
+		}
+		p, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exp, err := time.Parse(time.RFC3339, p.ExpiresAt.String)
+		if err != nil {
+			t.Fatalf("parse expires_at %q: %v", p.ExpiresAt.String, err)
+		}
+		if rem := time.Until(exp); rem < 9*24*time.Hour {
+			t.Errorf("expected ~10d remaining after two concurrent +5d extends, got %v", rem)
+		}
+
+		// Alice creates an API token -> flash cookie captured before following redirect
+		tr := h.postForm(aliceSession, "/admin/tokens", "kind=api&label=flashtest")
+		tr.Body.Close()
+		h.assertRedirect(tr)
+		flashCk := findCookie(tr, "_pbin_newtok")
+		if flashCk == nil {
+			t.Fatalf("expected _pbin_newtok flash cookie on API token create")
+		}
+
+		// Bob presenting Alice's flash cookie must NOT see the token value
+		breq, _ := http.NewRequest("GET", h.url("/admin/tokens"), nil)
+		breq.AddCookie(flashCk)
+		bresp, err := bobSession.Do(breq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bbody := readBody(bresp)
+		bresp.Body.Close()
+		if strings.Contains(bbody, "new-token-val") {
+			t.Errorf("bob saw alice's flash API token")
+		}
+
+		// Logout clears _pbin_newtok
+		lr := h.postForm(aliceSession, "/admin/logout", "")
+		lr.Body.Close()
+		cleared := findCookie(lr, "_pbin_newtok")
+		if cleared == nil || cleared.MaxAge >= 0 {
+			t.Errorf("expected _pbin_newtok cleared on logout, got %+v", cleared)
+		}
+	})
 }

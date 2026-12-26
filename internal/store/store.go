@@ -11,6 +11,7 @@ import (
 var ErrNotFound = errors.New("not found")
 var ErrForbidden = errors.New("forbidden")
 var ErrExpired = errors.New("expired")
+var ErrInvalid = errors.New("invalid request")
 
 type Paste struct {
 	ID          string
@@ -142,6 +143,9 @@ func (s *Store) AddShare(pasteID, requester, grantee string, isAdmin bool) error
 	}
 	if !isAdmin && p.Owner != requester {
 		return ErrForbidden
+	}
+	if grantee == p.Owner {
+		return ErrInvalid
 	}
 	if !isAdmin {
 		if _, err := checkExpiry(p); err != nil {
@@ -479,18 +483,29 @@ func (s *Store) ExtendExpiry(id, owner string, days int, isAdmin bool) error {
 	if days <= 0 || days > 3650 {
 		return fmt.Errorf("days must be between 1 and 3650")
 	}
-	p, err := s.getByID(id)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if !isAdmin && p.Owner != owner {
+	defer tx.Rollback()
+
+	var pOwner string
+	var pExpires sql.NullString
+	err = tx.QueryRow(`SELECT owner, expires_at FROM pastes WHERE id=?`, id).Scan(&pOwner, &pExpires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !isAdmin && pOwner != owner {
 		return ErrForbidden
 	}
 
 	now := time.Now().UTC()
 	base := now
-	if p.ExpiresAt.Valid {
-		if exp, err := time.Parse(time.RFC3339, p.ExpiresAt.String); err == nil && exp.After(base) {
+	if pExpires.Valid {
+		if exp, err := time.Parse(time.RFC3339, pExpires.String); err == nil && exp.After(base) {
 			base = exp
 		}
 	}
@@ -501,20 +516,42 @@ func (s *Store) ExtendExpiry(id, owner string, days int, isAdmin bool) error {
 	}
 	newExpiry := target.Format(time.RFC3339)
 
-	_, err = s.db.Exec(`UPDATE pastes SET expires_at=? WHERE id=?`, newExpiry, id)
-	return err
-}
-
-func (s *Store) ClearExpiry(id, owner string, isAdmin bool) error {
-	p, err := s.getByID(id)
+	res, err := tx.Exec(`UPDATE pastes SET expires_at=? WHERE id=?`, newExpiry, id)
 	if err != nil {
 		return err
 	}
-	if !isAdmin && p.Owner != owner {
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ClearExpiry(id, owner string, isAdmin bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var pOwner string
+	err = tx.QueryRow(`SELECT owner FROM pastes WHERE id=?`, id).Scan(&pOwner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !isAdmin && pOwner != owner {
 		return ErrForbidden
 	}
-	_, err = s.db.Exec(`UPDATE pastes SET expires_at=NULL WHERE id=?`, id)
-	return err
+	res, err := tx.Exec(`UPDATE pastes SET expires_at=NULL WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
 }
 
 type Revision struct {

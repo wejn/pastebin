@@ -258,16 +258,23 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		Now = func() time.Time { return base }
 	})
 
-	t.Run("SetFlashCookie and PopFlashCookie are one-time and signed", func(t *testing.T) {
+	t.Run("SetFlashCookie and PopFlashCookie are one-time, user-bound, and signed", func(t *testing.T) {
 		Now = func() time.Time { return base }
 		rec := httptest.NewRecorder()
-		SetFlashCookie(rec, "_pbin_newtok", "/admin/tokens", "secret-api-tok", secret, false)
+		SetFlashCookie(rec, "_pbin_newtok", "/admin/tokens", "alice", "secret-api-tok", secret, false)
 		ck := rec.Result().Cookies()[0]
+
+		// Wrong user rejected
+		reqWrong := httptest.NewRequest("GET", "/admin/tokens", nil)
+		reqWrong.AddCookie(ck)
+		if v := PopFlashCookie(httptest.NewRecorder(), reqWrong, "_pbin_newtok", "/admin/tokens", "bob", secret, false); v != "" {
+			t.Errorf("expected empty string for wrong user, got %q", v)
+		}
 
 		req := httptest.NewRequest("GET", "/admin/tokens", nil)
 		req.AddCookie(ck)
 		recPop := httptest.NewRecorder()
-		got := PopFlashCookie(recPop, req, "_pbin_newtok", "/admin/tokens", secret, false)
+		got := PopFlashCookie(recPop, req, "_pbin_newtok", "/admin/tokens", "alice", secret, false)
 		if got != "secret-api-tok" {
 			t.Errorf("PopFlashCookie = %q, want secret-api-tok", got)
 		}
@@ -280,7 +287,7 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		tampered.Value = ck.Value + "x"
 		reqBad := httptest.NewRequest("GET", "/admin/tokens", nil)
 		reqBad.AddCookie(&tampered)
-		if v := PopFlashCookie(httptest.NewRecorder(), reqBad, "_pbin_newtok", "/admin/tokens", secret, false); v != "" {
+		if v := PopFlashCookie(httptest.NewRecorder(), reqBad, "_pbin_newtok", "/admin/tokens", "alice", secret, false); v != "" {
 			t.Errorf("expected empty string for tampered flash cookie, got %q", v)
 		}
 
@@ -288,7 +295,7 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		Now = func() time.Time { return base.Add(61 * time.Second) }
 		reqExp := httptest.NewRequest("GET", "/admin/tokens", nil)
 		reqExp.AddCookie(ck)
-		if v := PopFlashCookie(httptest.NewRecorder(), reqExp, "_pbin_newtok", "/admin/tokens", secret, false); v != "" {
+		if v := PopFlashCookie(httptest.NewRecorder(), reqExp, "_pbin_newtok", "/admin/tokens", "alice", secret, false); v != "" {
 			t.Errorf("expected empty string for expired flash cookie, got %q", v)
 		}
 		Now = func() time.Time { return base }

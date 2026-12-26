@@ -166,8 +166,12 @@ func (s *UserStore) Disable(username string) ([]string, error) {
 		return nil, err
 	}
 	// Mark disabled, null the password, and drop admin privilege — row persists as tombstone.
-	if _, err := tx.Exec(`UPDATE users SET password_hash=NULL, admin=0, disabled=1 WHERE username=?`, username); err != nil {
+	res, err := tx.Exec(`UPDATE users SET password_hash=NULL, admin=0, disabled=1 WHERE username=?`, username)
+	if err != nil {
 		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

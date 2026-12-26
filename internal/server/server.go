@@ -2225,6 +2225,7 @@ func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
 		_ = s.users.RevokeSession(sess.Jti, revokeUntil)
 	}
 	auth.ClearSession(w, s.isSecureRequest(r))
+	auth.ClearFlashCookie(w, newTokenFlashName, "/admin/tokens", s.isSecureRequest(r))
 	http.Redirect(w, r, "/admin/login", http.StatusFound)
 }
 
@@ -2607,7 +2608,7 @@ func (s *Server) adminTokensPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
-	newToken := auth.PopFlashCookie(w, r, newTokenFlashName, "/admin/tokens", s.cfg.SecretKey, s.isSecureRequest(r))
+	newToken := auth.PopFlashCookie(w, r, newTokenFlashName, "/admin/tokens", user.Username, s.cfg.SecretKey, s.isSecureRequest(r))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	dbUsers, _ := s.users.List()
 	s.render(w, "tokens.html", map[string]interface{}{
@@ -2673,7 +2674,7 @@ func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind == store.TokenKindAPI {
-		auth.SetFlashCookie(w, newTokenFlashName, "/admin/tokens", tok.Value, s.cfg.SecretKey, s.isSecureRequest(r))
+		auth.SetFlashCookie(w, newTokenFlashName, "/admin/tokens", user.Username, tok.Value, s.cfg.SecretKey, s.isSecureRequest(r))
 	}
 	http.Redirect(w, r, "/admin/tokens", http.StatusFound)
 }
@@ -2899,7 +2900,7 @@ func (s *Server) adminUserDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	paths, err := s.users.Disable(target)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), storeStatus(err))
 		return
 	}
 	for _, p := range paths {
@@ -3670,6 +3671,8 @@ func storeStatus(err error) int {
 		return http.StatusForbidden
 	case store.ErrExpired:
 		return http.StatusGone
+	case store.ErrInvalid:
+		return http.StatusBadRequest
 	default:
 		return http.StatusInternalServerError
 	}

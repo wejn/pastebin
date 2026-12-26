@@ -213,14 +213,17 @@ func RefreshSessionWithMaxAge(w http.ResponseWriter, user *config.User, sess *Se
 
 type flashPayload struct {
 	Name string `json:"n"`
+	User string `json:"u,omitempty"`
 	Val  string `json:"v"`
 	Exp  int64  `json:"e"`
 }
 
-// SetFlashCookie sets a short-lived HMAC-signed HttpOnly cookie for one-time secret display.
-func SetFlashCookie(w http.ResponseWriter, name, path, val, secretKey string, secure bool) {
+// SetFlashCookie sets a short-lived HMAC-signed HttpOnly cookie bound to username
+// for one-time secret display.
+func SetFlashCookie(w http.ResponseWriter, name, path, username, val, secretKey string, secure bool) {
 	p := flashPayload{
 		Name: name,
+		User: username,
 		Val:  val,
 		Exp:  Now().Add(60 * time.Second).Unix(),
 	}
@@ -240,12 +243,8 @@ func SetFlashCookie(w http.ResponseWriter, name, path, val, secretKey string, se
 	})
 }
 
-// PopFlashCookie verifies and returns a flash cookie's value, clearing the cookie immediately.
-func PopFlashCookie(w http.ResponseWriter, r *http.Request, name, path, secretKey string, secure bool) string {
-	c, err := r.Cookie(name)
-	if err != nil {
-		return ""
-	}
+// ClearFlashCookie expires a flash cookie immediately.
+func ClearFlashCookie(w http.ResponseWriter, name, path string, secure bool) {
 	replaceCookie(w, &http.Cookie{
 		Name:     name,
 		Value:    "",
@@ -255,6 +254,16 @@ func PopFlashCookie(w http.ResponseWriter, r *http.Request, name, path, secretKe
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
+}
+
+// PopFlashCookie verifies and returns a flash cookie's value for username,
+// clearing the cookie immediately.
+func PopFlashCookie(w http.ResponseWriter, r *http.Request, name, path, username, secretKey string, secure bool) string {
+	c, err := r.Cookie(name)
+	if err != nil {
+		return ""
+	}
+	ClearFlashCookie(w, name, path, secure)
 	parts := strings.SplitN(c.Value, ".", 2)
 	if len(parts) != 2 {
 		return ""
@@ -273,7 +282,7 @@ func PopFlashCookie(w http.ResponseWriter, r *http.Request, name, path, secretKe
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return ""
 	}
-	if p.Name != name || Now().Unix() > p.Exp {
+	if p.Name != name || p.User != username || Now().Unix() > p.Exp {
 		return ""
 	}
 	return p.Val
