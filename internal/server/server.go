@@ -124,7 +124,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 	}
 	if cfg.SandboxBaseURL != "" {
 		su, err := url.Parse(cfg.SandboxBaseURL)
-		if err != nil || (su.Scheme != "http" && su.Scheme != "https") || su.Host == "" || su.RawQuery != "" || su.Fragment != "" {
+		if err != nil || (su.Scheme != "http" && su.Scheme != "https") || su.Host == "" || (su.Path != "" && su.Path != "/") || su.RawQuery != "" || su.Fragment != "" {
 			return nil, fmt.Errorf("invalid sandbox_base_url %q", cfg.SandboxBaseURL)
 		}
 		s.sandboxBaseURL = strings.TrimRight(cfg.SandboxBaseURL, "/")

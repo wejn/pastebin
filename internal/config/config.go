@@ -179,15 +179,15 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.SandboxBaseURL != "" {
 		su, err := url.Parse(cfg.SandboxBaseURL)
-		if err != nil || (su.Scheme != "http" && su.Scheme != "https") || su.Host == "" || su.RawQuery != "" || su.Fragment != "" {
-			return nil, fmt.Errorf("sandbox_base_url must be a valid http:// or https:// URL without query or fragment")
+		if err != nil || (su.Scheme != "http" && su.Scheme != "https") || su.Host == "" || (su.Path != "" && su.Path != "/") || su.RawQuery != "" || su.Fragment != "" {
+			return nil, fmt.Errorf("sandbox_base_url must be a valid http:// or https:// URL without path, query, or fragment")
 		}
 		if cfg.BaseURL == "" {
 			return nil, fmt.Errorf("sandbox_base_url requires base_url")
 		}
 		bu, _ := url.Parse(cfg.BaseURL)
-		if canonicalOrigin(bu) == canonicalOrigin(su) {
-			return nil, fmt.Errorf("sandbox_base_url must use a different origin than base_url")
+		if canonicalOrigin(bu) == canonicalOrigin(su) || canonicalHostname(bu) == canonicalHostname(su) {
+			return nil, fmt.Errorf("sandbox_base_url must use a different origin and hostname than base_url")
 		}
 	}
 	if cfg.SandboxListenAddr != "" && cfg.SandboxBaseURL == "" {
@@ -323,4 +323,8 @@ func canonicalOrigin(u *url.URL) string {
 		host = strings.TrimRight(host, ".")
 	}
 	return scheme + "://" + host
+}
+
+func canonicalHostname(u *url.URL) string {
+	return strings.ToLower(strings.TrimRight(u.Hostname(), "."))
 }

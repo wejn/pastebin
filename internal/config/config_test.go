@@ -248,6 +248,7 @@ users:
 		for _, bad := range []string{
 			"sandbox.example.com",
 			"javascript:alert(1)",
+			"https://raw.example.com/preview",
 			"https://raw.example.com?x=1",
 			"https://raw.example.com#frag",
 		} {
@@ -273,6 +274,30 @@ users:
 `)
 		if _, err := Load(pSame); err == nil || !strings.Contains(err.Error(), "different origin") {
 			t.Errorf("expected same-origin error, got %v", err)
+		}
+
+		pSameHostScheme := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+base_url: "https://paste.example.com"
+sandbox_base_url: "http://paste.example.com"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		if _, err := Load(pSameHostScheme); err == nil || !strings.Contains(err.Error(), "different origin") {
+			t.Errorf("expected same-hostname different-scheme error, got %v", err)
+		}
+
+		pSameHostPort := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+base_url: "https://paste.example.com"
+sandbox_base_url: "https://paste.example.com:8443"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		if _, err := Load(pSameHostPort); err == nil || !strings.Contains(err.Error(), "different origin") {
+			t.Errorf("expected same-hostname different-port error, got %v", err)
 		}
 
 		pNoBase := writeTempConfig(t, `
@@ -320,6 +345,18 @@ users:
 `)
 		if _, err := Load(pGood); err != nil {
 			t.Errorf("expected valid sandbox config accepted, got %v", err)
+		}
+
+		pTrailingSlash := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+base_url: "https://paste.example.com"
+sandbox_base_url: "https://raw.pbin-usercontent.example/"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		if _, err := Load(pTrailingSlash); err != nil {
+			t.Errorf("expected trailing-slash sandbox_base_url accepted, got %v", err)
 		}
 	})
 
