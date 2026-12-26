@@ -1,5 +1,11 @@
 listen_addr: ":8080"
 base_url: "https://paste.example.com"
+# Optional isolated origin (separate registrable domain preferred) for rendering
+# HTML/XHTML/XML/SVG previews with navigation directives stripped and signed
+# short-lived URLs for private/shared pastes.
+# sandbox_base_url: "https://raw.pbin-usercontent.example"
+# Optional dedicated listener for sandbox_base_url (exposes only GET /p/{id}).
+# sandbox_listen_addr: "127.0.0.1:8081"
 database_path: "/data/pbin.db"
 uploads_dir: "/data/uploads"
 max_file_size: 26214400    # 25 MB
@@ -7,9 +13,11 @@ session_ttl_days: 7        # sliding session TTL in days (default 7)
 session_max_age_days: 30   # absolute max session lifetime in days (default 30)
 inbox_max_per_minute: 30   # max uploads per IP per minute to /inbox (default 30)
 max_revisions: 50          # max archived revisions kept per paste (default 50)
-# Serve HTML/XHTML/XML/SVG inline on /p/{id}/raw under a script-less CSP sandbox
-# (opaque origin, no scripts/forms/plugins/external requests). Set false to serve as text/plain.
-raw_inline_html: true
+# Serve HTML/XHTML/XML/SVG inline on /p/{id}/raw under a script-less CSP sandbox.
+# Default false (normalizes to text/plain; charset=utf-8). Setting true without
+# sandbox_base_url allows <meta http-equiv="refresh"> redirects and viewer IP leaks
+# in top-level /raw views.
+raw_inline_html: false
 # Reverse proxies allowed to set X-Real-IP / X-Forwarded-For / X-Forwarded-Proto.
 # Loopback (127.0.0.1/8, ::1/128) is always trusted. Add your Docker bridge CIDR if proxying from host nginx.
 trusted_proxies: []
@@ -17,7 +25,7 @@ trusted_proxies: []
 secret_key: "replace-with-random-64-char-string"
 
 users:
-  # Generate hash: ./pbin hash-password "yourpassword"
+  # Generate hash: printf '%s\n' "yourpassword" | ./pbin hash-password
   - username: alice
     password_hash: "$2a$10$placeholder_replace_me"
     admin: true

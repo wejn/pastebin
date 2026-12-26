@@ -57,6 +57,8 @@ go run ./cmd/pbin config.yaml
 ```yaml
 listen_addr: ":8080"
 base_url: "https://paste.example.com"   # used in API responses
+# sandbox_base_url: "https://raw.pbin-usercontent.example"  # optional isolated preview origin (separate domain preferred)
+# sandbox_listen_addr: "127.0.0.1:8081"                   # optional dedicated listener for sandbox_base_url
 database_path: "/data/pbin.db"
 uploads_dir: "/data/uploads"
 max_file_size: 26214400                 # bytes, default 25 MB
@@ -64,7 +66,7 @@ session_ttl_days: 7                     # sliding session TTL in days, default 7
 session_max_age_days: 30                # absolute max session lifetime in days, default 30
 inbox_max_per_minute: 30                # max uploads per IP per minute to /inbox, default 30
 max_revisions: 50                       # max archived revisions kept per paste, default 50
-raw_inline_html: true                   # serve HTML/XHTML/XML/SVG inline under script-less CSP sandbox (false = text/plain)
+raw_inline_html: false                  # serve HTML/XHTML/XML/SVG inline on /raw (default false = text/plain)
 trusted_proxies: []                     # CIDRs/IPs allowed to set X-Real-IP / X-Forwarded-Proto (loopback always trusted)
 secret_key: "..."                       # min 32 chars, keep secret
 
@@ -85,6 +87,8 @@ Config-file `token` and `inbox_token` are convenience seeds — inserted into th
 | Field | Default | Notes |
 |---|---|---|
 | `listen_addr` | `:8080` | |
+| `sandbox_base_url` | — | optional isolated origin (different origin from `base_url`) for sandboxed HTML/XHTML/XML/SVG previews |
+| `sandbox_listen_addr` | — | optional dedicated listener serving only the sandbox preview mux (`GET /p/{id}`); requires `sandbox_base_url` |
 | `database_path` | `/data/pbin.db` | |
 | `uploads_dir` | `/data/uploads` | created on startup (`0700`) |
 | `max_file_size` | 26214400 | 25 MB |
@@ -92,7 +96,7 @@ Config-file `token` and `inbox_token` are convenience seeds — inserted into th
 | `session_max_age_days` | 30 | absolute maximum session lifetime in days |
 | `inbox_max_per_minute` | 30 | rate limit per IP for unauthenticated `/inbox` uploads |
 | `max_revisions` | 50 | maximum archived revisions retained per paste |
-| `raw_inline_html` | `true` | serve HTML/XHTML/XML/SVG inline on `/raw` under a script-less CSP sandbox; `false` normalizes to `text/plain` |
+| `raw_inline_html` | `false` | `false` normalizes HTML/XHTML/XML/SVG/`text/xsl` on `/raw` to `text/plain; charset=utf-8`; `true` serves inline under a script-less CSP sandbox (see Security caveats) |
 | `trusted_proxies` | `[]` | CIDRs/IPs trusted for proxy headers (add Docker bridge subnet if proxying from host nginx) |
 | `base_url` | derived from request | recommended in production |
 | `secret_key` | — | required, min 32 chars |
@@ -255,20 +259,27 @@ Shortcuts: `V` select/move, `C` crop, `R` rectangle, `O` ellipse (`Shift` = circ
 
 All `/p/:id/raw` responses include:
 
-- `Content-Security-Policy: sandbox; default-src 'none'; img-src data:` — document is isolated from the main origin; scripts cannot execute; no outbound network requests (prevents IP leakage via remote images); inline data-URI images are allowed
+- `Content-Security-Policy: sandbox; default-src 'none'; img-src data:; frame-ancestors 'none'` — document is isolated from the main origin; scripts cannot execute; no outbound network requests (prevents IP leakage via remote images); inline data-URI images are allowed; framing is disallowed
 - `X-Content-Type-Options: nosniff` — browser cannot promote content type via sniffing
 
 Rendered Markdown on `/p/:id` is converted server-side with `goldmark` (raw HTML disabled) and sanitized with a strict `bluemonday` policy that strips `<img>`, `<script>`, `<style>`, `<iframe>`, and non-`http`/`https`/`mailto` link schemes, paired with a strict `Content-Security-Policy` restricting `img-src 'self' data:` so remote images cannot leak viewer IPs.
 
-API tokens are stored hashed (SHA-256) in SQLite and displayed only once upon creation; inbox tokens remain visible in `/admin/tokens` so their upload URL can be copied.
+API tokens are stored hashed (SHA-256) in SQLite and displayed only once upon creation (carried across the creation redirect in an AES-256-GCM encrypted short-lived flash cookie); inbox tokens remain visible in `/admin/tokens` so their upload URL can be copied.
 
 Disposition and content-type normalisation on `/raw`:
-- `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`, and `image/svg+xml` → when `raw_inline_html` is `true` (default), served `inline` with their real content type under a script-less CSP sandbox (`sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'`), so static layouts, inline CSS, and data-URI images/fonts render without scripts, forms, plugins, or external requests. When `raw_inline_html` is `false`, normalized to `text/plain; charset=utf-8`, `inline`
+- `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`, `image/svg+xml`, `text/xsl`, and `*+xml` → when `raw_inline_html` is `false` (default), normalized to `text/plain; charset=utf-8`, `inline`, keeping `/raw` byte-exact for `pbin-cli` and bulk ZIP downloads. When `raw_inline_html` is explicitly set to `true`, served `inline` with their real content type under a script-less CSP sandbox (`sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`).
+  > **Note:** Setting `raw_inline_html: true` without `sandbox_base_url` allows `<meta http-equiv="refresh">` redirects in top-level `/raw` views (which browsers do not block under CSP `sandbox`), enabling phishing redirects on the main domain and viewer IP leaks.
 - Other `text/*`, `image/*`, PDF, JSON → served with original type, `inline`
 - Other text-like types (`application/x-ruby`, `application/x-sh`, etc.) → served as `text/plain`, `inline`
 - Everything else → `attachment` (forced download)
 
-The CSP sandbox means even HTML and `image/svg+xml` pastes render inertly — no scripts execute, no forms submit, and no resources load from external origins.
+### Isolated sandbox preview origin (`sandbox_base_url`)
+
+To preview HTML/XHTML/XML/SVG pastes safely without modifying `/raw` or serving untrusted markup on the main origin, set `sandbox_base_url` to a separate origin (ideally a separate registrable domain, e.g. `https://raw.pbin-usercontent.example`):
+- Exposes **only** `GET /p/{id}` (all other routes return `404`), either via `Host`-header dispatch or a dedicated `sandbox_listen_addr` listener.
+- Always sends `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`.
+- Strips `<meta http-equiv="refresh">`, `<link>`, and `<base>` from HTML previews and `<meta>`, `<link>`, `<base>`, and `<?xml-stylesheet?>` from XML/XHTML/SVG previews (malformed XML falls back to `text/plain`). `/p/{id}/raw` on the main origin stays byte-exact `text/plain`.
+- Private and shared pastes get a short-lived (60s) HMAC-signed `?exp=&sig=` preview URL scoped to the paste ID and `updated_at`; `?sig=` query strings are redacted from pbin's access logs.
 
 ---
 
@@ -338,6 +349,22 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
+
+# Optional: isolated sandbox preview vhost (requires sandbox_base_url; point at
+# sandbox_listen_addr if configured, otherwise http://127.0.0.1:8080).
+server {
+    listen 443 ssl;
+    server_name raw.pbin-usercontent.example;
+    access_log off;
+
+    location / {
+        proxy_pass http://127.0.0.1:8081;
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
