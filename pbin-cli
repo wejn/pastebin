@@ -56,10 +56,19 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
                 f"refusing redirect to disallowed scheme '{new_u.scheme}'",
                 headers, fp,
             )
-        old_port = old_u.port or (443 if old_u.scheme == "https" else 80)
-        new_port = new_u.port or (443 if new_u.scheme == "https" else 80)
+        old_scheme = old_u.scheme.lower()
+        new_scheme = new_u.scheme.lower()
+        try:
+            old_port = old_u.port or (443 if old_scheme == "https" else 80)
+            new_port = new_u.port or (443 if new_scheme == "https" else 80)
+        except ValueError:
+            raise urllib.error.HTTPError(
+                newurl, code,
+                "refusing redirect with invalid port",
+                headers, fp,
+            )
         same_origin = (
-            old_u.scheme.lower() == new_u.scheme.lower()
+            old_scheme == new_scheme
             and (old_u.hostname or "").lower() == (new_u.hostname or "").lower()
             and old_port == new_port
         )
@@ -139,6 +148,12 @@ def load_config(instance=None):
 
     try:
         with open(rc_path) as f:
+            if os.name == "posix":
+                try:
+                    if os.fstat(f.fileno()).st_mode & 0o077:
+                        print(f"pbin: warning: {rc_path} is readable by group/others; run chmod 600 {rc_path}", file=sys.stderr)
+                except OSError:
+                    pass
             for line in f:
                 line = line.strip()
                 if not line or line.startswith("#"):

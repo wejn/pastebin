@@ -5254,4 +5254,66 @@ func TestSecurityAudit_Round13(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("pbin-cli rejects malformed redirect port, warns on permissive rc mode, and keeps VERIFY_X509_STRICT cleared", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		cliPath, err := filepath.Abs("../pbin-cli")
+		if err != nil {
+			t.Fatalf("abs pbin-cli: %v", err)
+		}
+		cliBytes, err := os.ReadFile(cliPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(cliBytes), "ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT") {
+			t.Fatalf("pbin-cli must preserve ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT")
+		}
+
+		// 1. Redirect to out-of-range port fails cleanly (no Python traceback).
+		redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://127.0.0.1:99999/", http.StatusFound)
+		}))
+		t.Cleanup(redirSrv.Close)
+
+		cmd := exec.Command("python3", cliPath, "-d", "abc1234567")
+		cmd.Env = append(os.Environ(), "PBIN_URL="+redirSrv.URL, "PBIN_TOKEN=dummy-token-123456")
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected non-zero exit for invalid redirect port, got output: %s", string(out))
+		}
+		if strings.Contains(string(out), "Traceback") {
+			t.Errorf("pbin-cli emitted Python traceback on invalid redirect port:\n%s", string(out))
+		}
+		if !strings.Contains(string(out), "invalid port") {
+			t.Errorf("expected invalid port message, got:\n%s", string(out))
+		}
+
+		// 2. Permissive PBIN_RC (0644) emits chmod 600 warning on stderr; 0600 stays quiet.
+		rcPath := filepath.Join(t.TempDir(), "rc")
+		if err := os.WriteFile(rcPath, []byte("PBIN_URL=http://127.0.0.1:1\nPBIN_TOKEN=dummy\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		var stderr644 bytes.Buffer
+		cmd644 := exec.Command("python3", cliPath)
+		cmd644.Env = []string{"PATH=" + os.Getenv("PATH"), "PBIN_RC=" + rcPath}
+		cmd644.Stderr = &stderr644
+		_ = cmd644.Run()
+		if !strings.Contains(stderr644.String(), "chmod 600") {
+			t.Errorf("expected chmod 600 warning for 0644 rc file, got stderr=%q", stderr644.String())
+		}
+
+		if err := os.Chmod(rcPath, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var stderr600 bytes.Buffer
+		cmd600 := exec.Command("python3", cliPath)
+		cmd600.Env = []string{"PATH=" + os.Getenv("PATH"), "PBIN_RC=" + rcPath}
+		cmd600.Stderr = &stderr600
+		_ = cmd600.Run()
+		if strings.Contains(stderr600.String(), "chmod 600") {
+			t.Errorf("unexpected chmod 600 warning for 0600 rc file, got stderr=%q", stderr600.String())
+		}
+	})
 }
