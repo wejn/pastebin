@@ -71,6 +71,35 @@ func unifiedDiff(oldLabel, newLabel, oldText, newText string) string {
 		hunks = append(hunks, hunk{start: curStart, end: end})
 	}
 	if len(hunks) == 0 {
+		oldHasNL := strings.HasSuffix(oldText, "\n")
+		newHasNL := strings.HasSuffix(newText, "\n")
+		if oldHasNL != newHasNL {
+			lines := a
+			if len(lines) == 0 {
+				lines = b
+			}
+			lastIdx := len(lines)
+			lastLine := ""
+			if lastIdx > 0 {
+				lastLine = lines[lastIdx-1]
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "--- %s\n+++ %s\n", oldLabel, newLabel)
+			fmt.Fprintf(&sb, "@@ -%d,1 +%d,1 @@\n", lastIdx, lastIdx)
+			sb.WriteByte('-')
+			sb.WriteString(lastLine)
+			sb.WriteByte('\n')
+			if !oldHasNL {
+				sb.WriteString("\\ No newline at end of file\n")
+			}
+			sb.WriteByte('+')
+			sb.WriteString(lastLine)
+			sb.WriteByte('\n')
+			if !newHasNL {
+				sb.WriteString("\\ No newline at end of file\n")
+			}
+			return sb.String()
+		}
 		return ""
 	}
 

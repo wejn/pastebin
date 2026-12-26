@@ -145,7 +145,7 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
-	if err := r.ParseMultipartForm(s.multipartMaxMemory()); err != nil {
+	if err := r.ParseMultipartForm(multipartMemLimit); err != nil {
 		if isMaxBytesError(err) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
 			return

@@ -1989,7 +1989,8 @@ func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
 
 	png, err := qrcode.Encode(targetURL, qrcode.Medium, 256)
 	if err != nil {
-		http.Error(w, "qr error: "+err.Error(), http.StatusInternalServerError)
+		s.logger.Printf("pasteQR encode error: %v", err)
+		http.Error(w, "qr error", http.StatusInternalServerError)
 		return
 	}
 
@@ -2238,6 +2239,17 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(password) > 72 {
+		if username != "" {
+			s.loginUserLimiter.record(userIPKey)
+		}
+		_ = bcrypt.CompareHashAndPassword(getDummyPasswordHash(), []byte("pbin-overlong-password"))
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		s.render(w, "login.html", map[string]interface{}{"Error": "invalid credentials", "Nonce": cspNonce(r)})
+		return
+	}
+
 	u, err := s.users.Get(username)
 	if err != nil || u.Disabled || u.PasswordHash == "" {
 		if username != "" {
@@ -2401,7 +2413,8 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("all") == "1" {
 		pastes, err := s.store.List(store.ListParams{Owner: owner, SharedWith: sharedWith, Limit: loadAllLimit + 1})
 		if err != nil {
-			http.Error(w, "db error: "+err.Error(), http.StatusInternalServerError)
+			s.logger.Printf("adminIndex List(all) error: %v", err)
+			http.Error(w, "db error", http.StatusInternalServerError)
 			return
 		}
 		capped := len(pastes) > loadAllLimit
@@ -2442,7 +2455,7 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 	pastes, err := s.store.List(store.ListParams{Owner: owner, SharedWith: sharedWith, Limit: limit + 1, Offset: offset})
 	if err != nil {
 		s.logger.Printf("adminIndex List error: %v", err)
-		http.Error(w, "db error: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
 	hasMore := len(pastes) > limit

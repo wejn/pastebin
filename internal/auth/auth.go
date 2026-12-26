@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -218,8 +220,21 @@ type flashPayload struct {
 	Exp  int64  `json:"e"`
 }
 
-// SetFlashCookie sets a short-lived HMAC-signed HttpOnly cookie bound to username
-// for one-time secret display.
+func flashAEAD(secretKey string) cipher.AEAD {
+	key := sha256.Sum256([]byte("flash-enc:" + secretKey))
+	blk, err := aes.NewCipher(key[:])
+	if err != nil {
+		panic("aes.NewCipher failed: " + err.Error())
+	}
+	aead, err := cipher.NewGCM(blk)
+	if err != nil {
+		panic("cipher.NewGCM failed: " + err.Error())
+	}
+	return aead
+}
+
+// SetFlashCookie sets a short-lived AES-256-GCM encrypted HttpOnly cookie bound
+// to username for one-time secret display.
 func SetFlashCookie(w http.ResponseWriter, name, path, username, val, secretKey string, secure bool) {
 	p := flashPayload{
 		Name: name,
@@ -228,13 +243,15 @@ func SetFlashCookie(w http.ResponseWriter, name, path, username, val, secretKey 
 		Exp:  Now().Add(60 * time.Second).Unix(),
 	}
 	raw, _ := json.Marshal(p)
-	b64 := base64.RawURLEncoding.EncodeToString(raw)
-	mac := hmac.New(sha256.New, []byte("flash:"+secretKey))
-	mac.Write([]byte(b64))
-	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	aead := flashAEAD(secretKey)
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		panic("crypto/rand failed: " + err.Error())
+	}
+	sealed := aead.Seal(nonce, nonce, raw, []byte(name))
 	replaceCookie(w, &http.Cookie{
 		Name:     name,
-		Value:    b64 + "." + sig,
+		Value:    base64.RawURLEncoding.EncodeToString(sealed),
 		Path:     path,
 		HttpOnly: true,
 		Secure:   secure,
@@ -256,7 +273,7 @@ func ClearFlashCookie(w http.ResponseWriter, name, path string, secure bool) {
 	})
 }
 
-// PopFlashCookie verifies and returns a flash cookie's value for username,
+// PopFlashCookie decrypts, verifies, and returns a flash cookie's value for username,
 // clearing the cookie immediately.
 func PopFlashCookie(w http.ResponseWriter, r *http.Request, name, path, username, secretKey string, secure bool) string {
 	c, err := r.Cookie(name)
@@ -264,17 +281,16 @@ func PopFlashCookie(w http.ResponseWriter, r *http.Request, name, path, username
 		return ""
 	}
 	ClearFlashCookie(w, name, path, secure)
-	parts := strings.SplitN(c.Value, ".", 2)
-	if len(parts) != 2 {
+	sealed, err := base64.RawURLEncoding.DecodeString(c.Value)
+	if err != nil {
 		return ""
 	}
-	mac := hmac.New(sha256.New, []byte("flash:"+secretKey))
-	mac.Write([]byte(parts[0]))
-	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(parts[1]), []byte(expected)) {
+	aead := flashAEAD(secretKey)
+	ns := aead.NonceSize()
+	if len(sealed) < ns {
 		return ""
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	raw, err := aead.Open(nil, sealed[:ns], sealed[ns:], []byte(name))
 	if err != nil {
 		return ""
 	}

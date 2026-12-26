@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -258,11 +259,17 @@ func TestSessionRefreshAndDedup(t *testing.T) {
 		Now = func() time.Time { return base }
 	})
 
-	t.Run("SetFlashCookie and PopFlashCookie are one-time, user-bound, and signed", func(t *testing.T) {
+	t.Run("SetFlashCookie and PopFlashCookie are one-time, user-bound, and encrypted", func(t *testing.T) {
 		Now = func() time.Time { return base }
 		rec := httptest.NewRecorder()
 		SetFlashCookie(rec, "_pbin_newtok", "/admin/tokens", "alice", "secret-api-tok", secret, false)
 		ck := rec.Result().Cookies()[0]
+		if strings.Contains(ck.Value, "secret-api-tok") {
+			t.Errorf("flash cookie leaked plaintext secret: %q", ck.Value)
+		}
+		if strings.Contains(ck.Value, base64.RawURLEncoding.EncodeToString([]byte("secret-api-tok"))) {
+			t.Errorf("flash cookie leaked base64 secret: %q", ck.Value)
+		}
 
 		// Wrong user rejected
 		reqWrong := httptest.NewRequest("GET", "/admin/tokens", nil)

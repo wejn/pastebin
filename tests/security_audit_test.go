@@ -2819,7 +2819,53 @@ func TestSecurityAudit_Round5(t *testing.T) {
 			t.Errorf("stale signed preview after edit status=%d, want 403", stalePrev.StatusCode)
 		}
 	})
+
+	t.Run("login rejects 73-byte password even when first 72 bytes match", func(t *testing.T) {
+		h := newHarness(t)
+		pw72 := strings.Repeat("a", 72)
+		pwHash, err := store.HashPassword(pw72)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.us.Create("longpw", pwHash, false); err != nil {
+			t.Fatal(err)
+		}
+
+		// Exact 72-byte password succeeds
+		cOK := h.client()
+		rOK := h.postForm(cOK, "/admin/login", "username=longpw&password="+pw72)
+		rOK.Body.Close()
+		h.assertRedirect(rOK)
+
+		// 73-byte password with matching 72-byte prefix is rejected (401)
+		cBad := h.client()
+		rBad := h.postForm(cBad, "/admin/login", "username=longpw&password="+pw72+"X")
+		rBad.Body.Close()
+		h.assertStatus(rBad, http.StatusUnauthorized)
+	})
+
+	t.Run("trailing-newline-only edit shows non-empty diff", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "line1\nline2"})
+		er, erBody := h.editPaste(nil, h.aliceToken, pr.ID, map[string]string{"body": "line1\nline2\n"})
+		h.assertStatus(er, http.StatusOK)
+		if !erBody.OK || !erBody.Changed {
+			t.Fatalf("expected trailing-newline edit to change paste: %+v", erBody)
+		}
+		dr := h.get(aliceSession, "/p/"+pr.ID+"?diff=1")
+		html := readBody(dr)
+		dr.Body.Close()
+		h.assertStatus(dr, http.StatusOK)
+		if strings.Contains(html, "No content differences") {
+			t.Errorf("expected non-empty diff for trailing newline change, got metadata-only message")
+		}
+		if !strings.Contains(html, "No newline at end of file") {
+			t.Errorf("expected 'No newline at end of file' marker in diff HTML")
+		}
+	})
 }
+
 
 
 
