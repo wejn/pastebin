@@ -280,9 +280,9 @@ Disposition and content-type normalisation on `/raw`:
 ### Isolated sandbox preview origin (`sandbox_base_url`)
 
 To preview HTML/XHTML/XML/SVG pastes safely without modifying `/raw` or serving untrusted markup on the main origin, set `sandbox_base_url` to a separate origin (ideally a separate registrable domain, e.g. `https://raw.pbin-usercontent.example`):
-- Exposes **only** `GET /p/{id}` (all other routes return `404`), either via `Host`-header dispatch or a dedicated `sandbox_listen_addr` listener.
+- Exposes **only** `GET /p/{id}` (all other routes return `404`), either via `Host`-header dispatch or a dedicated `sandbox_listen_addr` listener. Requires `base_url` to be configured with a different origin.
 - Always sends `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`.
-- Strips `<meta http-equiv="refresh">`, `<link>`, and `<base>` from HTML previews and `<meta>`, `<link>`, `<base>`, and `<?xml-stylesheet?>` from XML/XHTML/SVG previews (malformed XML falls back to `text/plain`). `/p/{id}/raw` on the main origin stays byte-exact `text/plain`.
+- Forces `charset=utf-8` on served markup, strips navigation directives (`<meta http-equiv="refresh">`, `<meta charset>`, `<link>`, `<base>`) via script-disabled HTML parsing and `<?xml-stylesheet?>`/nav elements from XML/XHTML/SVG previews (malformed XML or files larger than 2 MB fall back to `text/plain; charset=utf-8`). `/p/{id}/raw` on the main origin stays byte-exact `text/plain`.
 - Private and shared pastes get a short-lived (60s) HMAC-signed `?exp=&sig=` preview URL scoped to the paste ID and `updated_at`; `?sig=` query strings are redacted from pbin's access logs.
 
 ---
@@ -377,7 +377,7 @@ server {
 }
 ```
 
-When running pbin in Docker behind a host reverse proxy, traffic reaches the container from the Docker bridge gateway rather than `127.0.0.1`. Add your bridge subnet to `trusted_proxies` in `config.yaml` (for example `["172.17.0.0/16"]`) so `X-Forwarded-For`, `X-Real-IP`, and `X-Forwarded-Proto` are honored. Reverse proxies should always overwrite `X-Real-IP` and append to `X-Forwarded-For`.
+When running pbin in Docker behind a host reverse proxy, traffic reaches the container from the Docker bridge gateway rather than `127.0.0.1`. Pin `trusted_proxies` in `config.yaml` to your reverse proxy's specific IP (for example `["172.17.0.1/32"]`) or place pbin and the proxy on a dedicated Docker network instead of trusting the entire bridge subnet, so sibling containers cannot spoof `X-Forwarded-For`, `X-Real-IP`, or `X-Forwarded-Proto`. Reverse proxies should always overwrite `X-Real-IP` and append to `X-Forwarded-For`.
 
 ---
 

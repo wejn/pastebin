@@ -148,6 +148,12 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 		return
 	}
+	relUpload, ok := s.acquireUpload(r.Context())
+	if !ok {
+		jsonErr(w, http.StatusServiceUnavailable, "server busy, try again shortly")
+		return
+	}
+	defer relUpload()
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
 	if err := r.ParseMultipartForm(multipartMemLimit); err != nil {
 		if isMaxBytesError(err) {

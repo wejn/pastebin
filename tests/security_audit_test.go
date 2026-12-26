@@ -3407,6 +3407,108 @@ func TestSecurityAudit_Round7(t *testing.T) {
 	})
 }
 
+func TestSecurityAudit_Round8(t *testing.T) {
+	t.Run("adminUserSetPassword rejects 73-byte current_password sharing 72-byte prefix", func(t *testing.T) {
+		h := newHarness(t)
+		pw72 := strings.Repeat("z", 72)
+		pwHash, err := store.HashPassword(pw72)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.us.Create("longcur", pwHash, false); err != nil {
+			t.Fatal(err)
+		}
+		c := h.client()
+		lr := h.postForm(c, "/admin/login", "username=longcur&password="+pw72)
+		lr.Body.Close()
+		h.assertRedirect(lr)
+
+		r := h.postForm(c, "/admin/users/longcur/password",
+			"current_password="+pw72+"X&new_password=newvalidpw1&confirm_password=newvalidpw1")
+		body := readBody(r)
+		r.Body.Close()
+		if r.StatusCode != http.StatusUnprocessableEntity {
+			t.Errorf("73-byte current_password status=%d, want 422", r.StatusCode)
+		}
+		if !strings.Contains(body, "current password is incorrect") {
+			t.Errorf("expected incorrect current password error, got: %s", truncate(body, 300))
+		}
+	})
+
+	t.Run("CSP script-src omits 'self' and 'unsafe-inline' on main pages and rendered markdown", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		_, mdPr := h.createPasteAPI(h.aliceToken, pasteOpts{filename: "doc.md", body: "# hi", public: true})
+
+		for _, tc := range []struct {
+			client *http.Client
+			path   string
+		}{
+			{nil, "/admin/login"},
+			{aliceSession, "/admin"},
+			{aliceSession, "/p/" + mdPr.ID},
+		} {
+			r := h.get(tc.client, tc.path)
+			r.Body.Close()
+			h.assertStatus(r, http.StatusOK)
+			csp := r.Header.Get("Content-Security-Policy")
+			var scriptSrc string
+			for _, part := range strings.Split(csp, ";") {
+				part = strings.TrimSpace(part)
+				if strings.HasPrefix(part, "script-src ") {
+					scriptSrc = part
+					break
+				}
+			}
+			if scriptSrc == "" {
+				t.Fatalf("%s: missing script-src in %q", tc.path, csp)
+			}
+			if strings.Contains(scriptSrc, "'self'") || strings.Contains(scriptSrc, "'unsafe-inline'") {
+				t.Errorf("%s: unexpected source in script-src: %q", tc.path, scriptSrc)
+			}
+			if !strings.Contains(scriptSrc, "'nonce-") {
+				t.Errorf("%s: missing nonce in script-src: %q", tc.path, scriptSrc)
+			}
+		}
+	})
+
+	t.Run("unauthenticated public /raw and /download send Cache-Control: no-cache", func(t *testing.T) {
+		h := newHarness(t)
+		_, pub := h.createPasteAPI(h.aliceToken, pasteOpts{body: "public text", public: true})
+		for _, suf := range []string{"/raw", "/download"} {
+			r := h.get(nil, "/p/"+pub.ID+suf)
+			r.Body.Close()
+			h.assertStatus(r, http.StatusOK)
+			h.assertHeader(r, "Cache-Control", "no-cache")
+			v := strings.Join(r.Header.Values("Vary"), ", ")
+			if !strings.Contains(v, "Cookie") || !strings.Contains(v, "Authorization") {
+				t.Errorf("public %s Vary = %q, want Cookie and Authorization", suf, v)
+			}
+		}
+	})
+
+	t.Run("loggingMiddleware logs trusted proxy clientIP instead of RemoteAddr", func(t *testing.T) {
+		h := newHarness(t)
+		var mu sync.Mutex
+		var buf bytes.Buffer
+		w := &syncWriter{mu: &mu, buf: &buf}
+		h.s.SetLogger(log.New(w, "", 0))
+
+		req, _ := http.NewRequest("GET", h.url("/admin/login"), nil)
+		req.Header.Set("X-Real-IP", "203.0.113.42")
+		r, err := h.client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		h.assertStatus(r, http.StatusOK)
+		logged := waitLogContains(w, "203.0.113.42", 2*time.Second)
+		if !strings.Contains(logged, "203.0.113.42") {
+			t.Errorf("access log did not record clientIP 203.0.113.42: %q", logged)
+		}
+	})
+}
+
 
 
 

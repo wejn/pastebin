@@ -79,6 +79,7 @@ type Server struct {
 	inboxFailLimiter      *rateLimiter
 	bearerFailLimiter     *rateLimiter
 	bcryptSem             chan struct{}
+	uploadSem             chan struct{}
 	pasteLocks            [64]sync.Mutex
 	tmpls                 *template.Template
 	logger                *log.Logger
@@ -118,6 +119,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		inboxFailLimiter:      newRateLimiter(30, time.Minute, 4096),
 		bearerFailLimiter:     newRateLimiter(30, time.Minute, 4096),
 		bcryptSem:             make(chan struct{}, bcryptSlots),
+		uploadSem:             make(chan struct{}, 4),
 		logger:                log.Default(),
 	}
 	if cfg.SandboxBaseURL != "" {
@@ -292,7 +294,7 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		// the Origin header on same-origin form POSTs (no-referrer causes browsers
 		// to send Origin: null, breaking CrossOriginProtection on plain-HTTP hosts).
 		w.Header().Set("Referrer-Policy", "same-origin")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -423,7 +425,7 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 			redactRequestURI(r.URL.Path, r.URL.RequestURI()),
 			status,
 			time.Since(start).Round(time.Millisecond),
-			r.RemoteAddr,
+			s.clientIP(r),
 		)
 	})
 }
@@ -715,6 +717,12 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 		return
 	}
+	relUpload, ok := s.acquireUpload(r.Context())
+	if !ok {
+		jsonErr(w, http.StatusServiceUnavailable, "server busy, try again shortly")
+		return
+	}
+	defer relUpload()
 
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
 	if err := parseFormOrMultipart(r, s.multipartMaxMemory()); err != nil {
@@ -809,18 +817,19 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		fileSize = written
 
 	case bodyText != "":
-		data := []byte(bodyText)
-		if int64(len(data)) > s.cfg.MaxFileSize {
+		bodyLen := int64(len(bodyText))
+		if bodyLen > s.cfg.MaxFileSize {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
 			return
 		}
-		if !s.hasFreeDisk(int64(len(data))) {
+		if !s.hasFreeDisk(bodyLen) {
 			jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 			return
 		}
 		customName := sanitizeFilename(r.FormValue("filename"))
 		ext := ".txt"
-		if !isPrintableText(bodyText) {
+		printable := isPrintableText(bodyText)
+		if !printable {
 			ext = ".bin"
 			contentType = "application/octet-stream"
 		} else if customName != "" {
@@ -836,17 +845,27 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			contentType = "text/plain; charset=utf-8"
 		}
 		dest := filepath.Join(bucket, pasteID+ext)
-		if err := os.WriteFile(dest, data, 0600); err != nil {
+		f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
 		}
 		filePath = dest
-		if customName != "" && isPrintableText(bodyText) {
+		if _, err := io.WriteString(f, bodyText); err != nil {
+			f.Close()
+			jsonErr(w, http.StatusInternalServerError, "cannot store file")
+			return
+		}
+		if err := f.Close(); err != nil {
+			jsonErr(w, http.StatusInternalServerError, "cannot store file")
+			return
+		}
+		if customName != "" && printable {
 			filename = customName
 		} else {
 			filename = pasteID + ext
 		}
-		fileSize = int64(len(data))
+		fileSize = bodyLen
 
 	default:
 		jsonErr(w, http.StatusUnprocessableEntity, "provide body or file")
@@ -887,6 +906,12 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 		return
 	}
+	relUpload, ok := s.acquireUpload(r.Context())
+	if !ok {
+		jsonErr(w, http.StatusServiceUnavailable, "server busy, try again shortly")
+		return
+	}
+	defer relUpload()
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
 	if err := parseFormOrMultipart(r, s.multipartMaxMemory()); err != nil {
 		if isMaxBytesError(err) {
@@ -982,18 +1007,19 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 
 	case bodyText != "":
 		// Text/body upload — write to disk, detect content type from bytes/filename
-		data := []byte(bodyText)
-		if int64(len(data)) > s.cfg.MaxFileSize {
+		bodyLen := int64(len(bodyText))
+		if bodyLen > s.cfg.MaxFileSize {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
 			return
 		}
-		if !s.hasFreeDisk(int64(len(data))) {
+		if !s.hasFreeDisk(bodyLen) {
 			jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 			return
 		}
 		customName := sanitizeFilename(r.FormValue("filename"))
 		ext := ".txt"
-		if !isPrintableText(bodyText) {
+		printable := isPrintableText(bodyText)
+		if !printable {
 			ext = ".bin"
 			contentType = "application/octet-stream"
 		} else if customName != "" {
@@ -1009,17 +1035,27 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			contentType = "text/plain; charset=utf-8"
 		}
 		dest := filepath.Join(bucket, pasteID+ext)
-		if err := os.WriteFile(dest, data, 0600); err != nil {
+		f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "cannot store file")
 			return
 		}
 		filePath = dest
-		if customName != "" && isPrintableText(bodyText) {
+		if _, err := io.WriteString(f, bodyText); err != nil {
+			f.Close()
+			jsonErr(w, http.StatusInternalServerError, "cannot store file")
+			return
+		}
+		if err := f.Close(); err != nil {
+			jsonErr(w, http.StatusInternalServerError, "cannot store file")
+			return
+		}
+		if customName != "" && printable {
 			filename = customName
 		} else {
 			filename = pasteID + ext
 		}
-		fileSize = int64(len(data))
+		fileSize = bodyLen
 
 	default:
 		jsonErr(w, http.StatusUnprocessableEntity, "provide body or file")
@@ -1870,7 +1906,7 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 				view.ViewMode = "rendered"
 				view.MarkdownHTML = renderMarkdown(paste.FileContent.String)
 				// Defense-in-depth alongside bluemonday stripping: block any remote image loads.
-				w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'nonce-"+view.Nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+				w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'nonce-"+view.Nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 			}
 		} else if u, suffix, ok := extractLeadingURL(paste.FileContent.String); ok {
 			view.IsURL = true
@@ -1904,6 +1940,7 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 	if !paste.Public || user != nil || len(w.Header().Values("Set-Cookie")) > 0 {
 		w.Header().Set("Cache-Control", "private, no-store")
 	} else {
+		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Add("Vary", "Cookie")
 		w.Header().Add("Vary", "Authorization")
 	}
@@ -2014,6 +2051,7 @@ func (s *Server) pasteDownload(w http.ResponseWriter, r *http.Request) {
 	if !paste.Public || user != nil || len(w.Header().Values("Set-Cookie")) > 0 {
 		w.Header().Set("Cache-Control", "private, no-store")
 	} else {
+		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Add("Vary", "Cookie")
 		w.Header().Add("Vary", "Authorization")
 	}
@@ -2317,6 +2355,19 @@ func (s *Server) acquireBcrypt(ctx context.Context) (func(), bool) {
 	select {
 	case s.bcryptSem <- struct{}{}:
 		return func() { <-s.bcryptSem }, true
+	case <-ctx.Done():
+		return nil, false
+	case <-timer.C:
+		return nil, false
+	}
+}
+
+func (s *Server) acquireUpload(ctx context.Context) (func(), bool) {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case s.uploadSem <- struct{}{}:
+		return func() { <-s.uploadSem }, true
 	case <-ctx.Done():
 		return nil, false
 	case <-timer.C:

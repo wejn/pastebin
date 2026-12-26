@@ -299,7 +299,7 @@ func Load(path string) (*Config, error) {
 }
 
 func (u *User) CheckPassword(password string) bool {
-	if u.PasswordHash == "" {
+	if u.PasswordHash == "" || len(password) > 72 {
 		return false
 	}
 	return bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) == nil

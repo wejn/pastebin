@@ -21,9 +21,11 @@ max_revisions: 50                 # max archived revisions kept per paste (defau
 # in top-level /raw views.
 raw_inline_html: false
 # Reverse proxies allowed to set X-Real-IP / X-Forwarded-For / X-Forwarded-Proto.
-# Loopback (127.0.0.1/8, ::1/128) is always trusted. Add your Docker bridge CIDR if proxying from host nginx.
+# Loopback (127.0.0.1/8, ::1/128) is always trusted. When proxying from a host
+# nginx into Docker, pin the proxy's specific IP (e.g. 172.17.0.1/32) or use a
+# dedicated proxy network instead of trusting the entire bridge subnet.
 trusted_proxies: []
-#  - "172.17.0.0/16"
+#  - "172.17.0.1/32"
 secret_key: "replace-with-random-64-char-string"
 
 users:

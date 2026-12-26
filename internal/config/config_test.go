@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func writeTempConfig(t *testing.T, content string) string {
@@ -459,4 +461,19 @@ users:
 			}
 		}
 	})
+}
+
+func TestUserCheckPasswordRejectsOver72Bytes(t *testing.T) {
+	pw72 := strings.Repeat("p", 72)
+	hash, err := bcrypt.GenerateFromPassword([]byte(pw72), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &User{Username: "alice", PasswordHash: string(hash)}
+	if !u.CheckPassword(pw72) {
+		t.Errorf("expected exact 72-byte password to match")
+	}
+	if u.CheckPassword(pw72 + "X") {
+		t.Errorf("expected 73-byte password sharing 72-byte prefix to be rejected")
+	}
 }
