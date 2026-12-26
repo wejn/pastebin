@@ -716,13 +716,14 @@ async function bulkDownload() {
 
   const files = Object.create(null);
   let done = 0, fail = 0;
+  let aborted = false;
   const usedNames = new Set();
 
   // fetch with bounded concurrency
   const concurrency = Math.min(6, rows.length);
   let nextIdx = 0;
   async function worker() {
-    while (nextIdx < rows.length) {
+    while (!aborted && nextIdx < rows.length) {
       const row = rows[nextIdx++];
       const id = row.dataset.id;
       const base = (row.dataset.filename || id).replace(/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\/\\:]/g, '_').replace(/^\.+/, '') || id;
@@ -737,6 +738,7 @@ async function bulkDownload() {
 
       try {
         const r = await fetch('/p/'+id+'/raw');
+        if (r.status === 401) { aborted = true; location.href = '/admin/login'; return; }
         if (!r.ok) { fail++; continue; }
         const buf = await r.arrayBuffer();
         files[name] = new Uint8Array(buf);
@@ -747,6 +749,7 @@ async function bulkDownload() {
   }
   await Promise.all(Array.from({length: concurrency}, worker));
 
+  if (aborted) return;
   if (!Object.keys(files).length) {
     setProgress('nothing to download', true); return;
   }
