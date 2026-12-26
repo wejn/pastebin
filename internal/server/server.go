@@ -83,6 +83,7 @@ type Server struct {
 	uploadSem             chan struct{}
 	inboxUploadSem        chan struct{}
 	sandboxSem            chan struct{}
+	renderSem             chan struct{}
 	pasteLocks            [64]sync.Mutex
 	tmpls                 *template.Template
 	logger                *log.Logger
@@ -126,6 +127,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		uploadSem:             make(chan struct{}, 4),
 		inboxUploadSem:        make(chan struct{}, 2),
 		sandboxSem:            make(chan struct{}, 8),
+		renderSem:             make(chan struct{}, 8),
 		logger:                log.Default(),
 	}
 	if cfg.SandboxBaseURL != "" {
@@ -1126,6 +1128,12 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
+	relUpload, ok := s.acquireUpload(r.Context())
+	if !ok {
+		jsonErr(w, http.StatusServiceUnavailable, "server busy, try again shortly")
+		return
+	}
+	defer relUpload()
 	maxEditBytes := min(s.cfg.MaxFileSize, int64(maxInlineRenderBytes))
 	s.limitBody(w, r, maxEditBytes+64*1024)
 	if err := parseFormOrMultipart(r, min(maxEditBytes+1024, multipartMemLimit)); err != nil {
@@ -1803,7 +1811,14 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 			paste.FileContent = sql.NullString{String: hexDump(paste.FilePath.String), Valid: true}
 			paste.IsHexDump = true
 		} else if isZipFile(paste.ContentType, paste.Filename) {
-			paste.FileContent = sql.NullString{String: zipListing(paste.FilePath.String), Valid: true}
+			relRender, ok := s.acquireRender(r.Context())
+			if !ok {
+				http.Error(w, "server busy, try again shortly", http.StatusServiceUnavailable)
+				return
+			}
+			listing := zipListing(paste.FilePath.String)
+			relRender()
+			paste.FileContent = sql.NullString{String: listing, Valid: true}
 			paste.IsZipListing = true
 		} else {
 			looksLikeText := isTextPaste(paste.ContentType, paste.Filename)
@@ -1956,7 +1971,13 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 		if tooLarge {
 			view.DiffTooLarge = true
 		} else {
+			relRender, ok := s.acquireRender(r.Context())
+			if !ok {
+				http.Error(w, "server busy, try again shortly", http.StatusServiceUnavailable)
+				return
+			}
 			view.DiffText = unifiedDiff(fromLabel, toLabel, fromText, toText)
+			relRender()
 			view.HlLang = "diff"
 		}
 	} else if paste.FileContent.Valid && !paste.IsHexDump && !paste.IsZipListing && ((view.ViewingRev == 0 && !inlineTooLarge) || (view.ViewingRev > 0 && !revTooLarge)) {
@@ -1969,7 +1990,13 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 				view.ViewMode = "source"
 			} else {
 				view.ViewMode = "rendered"
+				relRender, ok := s.acquireRender(r.Context())
+				if !ok {
+					http.Error(w, "server busy, try again shortly", http.StatusServiceUnavailable)
+					return
+				}
 				view.MarkdownHTML = renderMarkdown(paste.FileContent.String)
+				relRender()
 				// Defense-in-depth alongside bluemonday stripping: block any remote image loads.
 				w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'nonce-"+view.Nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 			}
@@ -2193,7 +2220,13 @@ func (s *Server) pasteQR(w http.ResponseWriter, r *http.Request) {
 		targetURL = base + "/p/" + paste.ID
 	}
 
+	relRender, ok := s.acquireRender(r.Context())
+	if !ok {
+		http.Error(w, "server busy, try again shortly", http.StatusServiceUnavailable)
+		return
+	}
 	png, err := qrcode.Encode(targetURL, qrcode.Medium, 256)
+	relRender()
 	if err != nil {
 		s.logger.Printf("pasteQR encode error: %v", err)
 		http.Error(w, "qr error", http.StatusInternalServerError)
@@ -2459,6 +2492,22 @@ func (s *Server) acquireInboxUpload(ctx context.Context) (func(), bool) {
 	select {
 	case s.inboxUploadSem <- struct{}{}:
 		return func() { <-s.inboxUploadSem }, true
+	case <-ctx.Done():
+		return nil, false
+	case <-timer.C:
+		return nil, false
+	}
+}
+
+func (s *Server) acquireRender(ctx context.Context) (func(), bool) {
+	if s.renderSem == nil {
+		return func() {}, true
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case s.renderSem <- struct{}{}:
+		return func() { <-s.renderSem }, true
 	case <-ctx.Done():
 		return nil, false
 	case <-timer.C:

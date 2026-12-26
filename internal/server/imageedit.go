@@ -70,10 +70,45 @@ func filenameForImageType(filename, id, ct string) string {
 	return strings.TrimSuffix(filename, cur) + ext
 }
 
-// swapPasteFile replaces a file-backed paste's content with data, keeping the
-// previous file in place as the archived revision so concurrent readers never
-// see a transient 404. On DB failure the newly written file is removed.
-func (s *Server) swapPasteFile(paste *store.Paste, user *config.User, data []byte, ct, ext, filename, title string) (int, error) {
+func writeReaderAtomic(dest string, r io.Reader) (int64, error) {
+	dir := filepath.Dir(dest)
+	tmp, err := os.CreateTemp(dir, ".pbin-edit-*")
+	if err != nil {
+		return 0, err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		tmp.Close()
+		os.Remove(tmpPath)
+	}
+	n, err := io.Copy(tmp, r)
+	if err != nil {
+		cleanup()
+		return 0, err
+	}
+	if err := tmp.Chmod(0600); err != nil {
+		cleanup()
+		return 0, err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return 0, err
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		os.Remove(tmpPath)
+		return 0, err
+	}
+	return n, nil
+}
+
+// swapPasteFileFromReader replaces a file-backed paste's content by streaming r,
+// keeping the previous file in place as the archived revision so concurrent readers
+// never see a transient 404. On DB failure the newly written file is removed.
+func (s *Server) swapPasteFileFromReader(paste *store.Paste, user *config.User, r io.Reader, ct, ext, filename, title string) (int, error) {
 	oldPath := paste.FilePath.String
 	dir := filepath.Dir(oldPath)
 	st, err := os.Stat(oldPath)
@@ -81,7 +116,8 @@ func (s *Server) swapPasteFile(paste *store.Paste, user *config.User, data []byt
 		return 0, fmt.Errorf("cannot read current file: %w", err)
 	}
 	newPath := filepath.Join(dir, paste.ID+".rev-"+newID()+ext)
-	if err := writeFileAtomic(newPath, data); err != nil {
+	written, err := writeReaderAtomic(newPath, r)
+	if err != nil {
 		return 0, fmt.Errorf("cannot write file: %w", err)
 	}
 	var pruned []string
@@ -89,7 +125,7 @@ func (s *Server) swapPasteFile(paste *store.Paste, user *config.User, data []byt
 		Title:        title,
 		Filename:     filename,
 		ContentType:  ct,
-		FileSize:     int64(len(data)),
+		FileSize:     written,
 		FilePath:     &newPath,
 		PrevFilePath: oldPath,
 		PrevFileSize: st.Size(),
@@ -106,6 +142,13 @@ func (s *Server) swapPasteFile(paste *store.Paste, user *config.User, data []byt
 		os.Remove(rf)
 	}
 	return newRev, nil
+}
+
+// swapPasteFile replaces a file-backed paste's content with data, keeping the
+// previous file in place as the archived revision so concurrent readers never
+// see a transient 404. On DB failure the newly written file is removed.
+func (s *Server) swapPasteFile(paste *store.Paste, user *config.User, data []byte, ct, ext, filename, title string) (int, error) {
+	return s.swapPasteFileFromReader(paste, user, bytes.NewReader(data), ct, ext, filename, title)
 }
 
 // validateImageUpload checks that data is a decodable image in a format we
@@ -226,12 +269,18 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 // into place (the archive itself stays, so history remains intact).
 // Caller holds uploadSem (acquired before lockPaste to preserve lock ordering).
 func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, user *config.User, paste *store.Paste, rev *store.Revision) {
-	data, err := os.ReadFile(rev.FilePath.String)
+	f, err := os.Open(rev.FilePath.String)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "cannot read revision file")
 		return
 	}
-	if !s.hasFreeDisk(int64(len(data))) {
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "cannot read revision file")
+		return
+	}
+	if !s.hasFreeDisk(fi.Size()) {
 		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 		return
 	}
@@ -242,7 +291,7 @@ func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, us
 	if ext == "" {
 		ext = safeExt(rev.Filename.String)
 	}
-	newRev, err := s.swapPasteFile(paste, user, data, ct, ext, rev.Filename.String, rev.Title.String)
+	newRev, err := s.swapPasteFileFromReader(paste, user, f, ct, ext, rev.Filename.String, rev.Title.String)
 	if err != nil {
 		jsonErr(w, storeStatus(err), err.Error())
 		return

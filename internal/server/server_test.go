@@ -74,3 +74,101 @@ func TestBcryptSemaphoreContention(t *testing.T) {
 		t.Errorf("login after releasing bcryptSem status=%d, want 302", recOK.Code)
 	}
 }
+
+func TestRenderAndEditSemaphoreContention(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "rsem.db")
+	database, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	st := store.New(database)
+	ts := store.NewTokenStore(database)
+	us := store.NewUserStore(database)
+	hash, err := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := us.Upsert("alice", string(hash), true); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Create(store.CreateParams{
+		ID:          "mdtest1234",
+		Owner:       "alice",
+		Body:        "# Hello\n\nworld",
+		Filename:    "doc.md",
+		ContentType: "text/markdown; charset=utf-8",
+		Public:      true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		DatabasePath: dbPath,
+		UploadsDir:   filepath.Join(dir, "uploads"),
+		MaxFileSize:  1 << 20,
+		SecretKey:    "test-secret-key-32-bytes-minimum!",
+	}
+	srv, err := New(cfg, st, ts, us)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetLogger(log.New(io.Discard, "", 0))
+
+	// Saturate renderSem -> markdown pasteShow and pasteQR return 503.
+	srv.renderSem = make(chan struct{}, 1)
+	srv.renderSem <- struct{}{}
+
+	for _, p := range []string{"/p/mdtest1234", "/p/mdtest1234/qr"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		req := httptest.NewRequest("GET", "http://paste.local"+p, nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		cancel()
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("GET %s while renderSem full status=%d, want 503", p, rec.Code)
+		}
+	}
+
+	// Release renderSem -> both return 200.
+	<-srv.renderSem
+	for _, p := range []string{"/p/mdtest1234", "/p/mdtest1234/qr"} {
+		req := httptest.NewRequest("GET", "http://paste.local"+p, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s after releasing renderSem status=%d, want 200", p, rec.Code)
+		}
+	}
+
+	// Saturate uploadSem -> apiUpdate returns 503.
+	srv.uploadSem = make(chan struct{}, 1)
+	srv.uploadSem <- struct{}{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	reqBusy := httptest.NewRequest("PUT", "http://paste.local/api/paste/mdtest1234", strings.NewReader("body=updated")).WithContext(ctx)
+	reqBusy.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqBusy.Header.Set("Authorization", "Bearer "+tok.Value)
+	recBusy := httptest.NewRecorder()
+	srv.ServeHTTP(recBusy, reqBusy)
+	cancel()
+	if recBusy.Code != http.StatusServiceUnavailable {
+		t.Errorf("PUT apiUpdate while uploadSem full status=%d, want 503", recBusy.Code)
+	}
+
+	<-srv.uploadSem
+	reqOK := httptest.NewRequest("PUT", "http://paste.local/api/paste/mdtest1234", strings.NewReader("body=updated"))
+	reqOK.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqOK.Header.Set("Authorization", "Bearer "+tok.Value)
+	recOK := httptest.NewRecorder()
+	srv.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Errorf("PUT apiUpdate after releasing uploadSem status=%d, want 200", recOK.Code)
+	}
+}
