@@ -515,7 +515,8 @@ async function toggle(id, pub, isCard) {
   const fd = new FormData();
   fd.append("public", pub);
   const r = await fetch("/admin/paste/"+id, {method:"PUT", body:fd});
-  if (r.ok) {
+  if (r.status === 401) { location.href = "/admin/login"; return; }
+  if (r.ok && !r.redirected) {
     const btn = document.getElementById("toggle-"+id);
     if (btn) { btn.innerHTML=pub?_EYE_ON:_EYE_OFF; btn.className=pub?"toggle public":"toggle"; btn.dataset.pub=String(!pub); btn.title=pub?"make private":"make public"; }
     const cbtn = document.getElementById("ctoggle-"+id);
@@ -616,7 +617,8 @@ async function bulkSetPublic(pub) {
     const id = row.dataset.id;
     const fd = new FormData(); fd.append('public', pub);
     const r = await fetch('/admin/paste/'+id, {method:'PUT', body:fd});
-    if (r.ok) {
+    if (r.status === 401) { location.href = '/admin/login'; return; }
+    if (r.ok && !r.redirected) {
       ok++;
       row.dataset.public = pub ? "true" : "false";
       const btn = document.getElementById('toggle-'+id);

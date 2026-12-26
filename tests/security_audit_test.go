@@ -3991,5 +3991,59 @@ func TestSecurityAudit_Round11(t *testing.T) {
 			t.Errorf("expected normal ZIP to list hello.txt, got: %s", truncate(body2, 300))
 		}
 	})
+
+	t.Run("PUT /admin/paste/{id} returns 401 JSON for unauthenticated or revoked session", func(t *testing.T) {
+		h := newHarness(t)
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{body: "stay public", public: true})
+
+		// Unauthenticated PUT -> 401 JSON (not 302 redirect)
+		req1, _ := http.NewRequest("PUT", h.url("/admin/paste/"+pr.ID), strings.NewReader("public=false"))
+		req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r1, err := h.client().Do(req1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b1 := readBody(r1)
+		r1.Body.Close()
+		h.assertStatus(r1, http.StatusUnauthorized)
+		if !strings.Contains(r1.Header.Get("Content-Type"), "application/json") || !strings.Contains(b1, `"error":"unauthorized"`) {
+			t.Errorf("expected 401 JSON unauthorized, got ct=%q body=%q", r1.Header.Get("Content-Type"), b1)
+		}
+
+		// Logged-out / revoked session PUT -> 401 JSON and paste stays public
+		c := h.client()
+		lr := h.postForm(c, "/admin/login", "username=alice&password=alicepw")
+		lr.Body.Close()
+		saved := findCookie(lr, auth.CookieName)
+		if saved == nil {
+			t.Fatal("expected session cookie")
+		}
+		lo := h.postForm(c, "/admin/logout", "")
+		lo.Body.Close()
+		h.assertRedirect(lo)
+
+		req2, _ := http.NewRequest("PUT", h.url("/admin/paste/"+pr.ID), strings.NewReader("public=false"))
+		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req2.AddCookie(saved)
+		r2, err := h.client().Do(req2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b2 := readBody(r2)
+		r2.Body.Close()
+		h.assertStatus(r2, http.StatusUnauthorized)
+		if !strings.Contains(r2.Header.Get("Content-Type"), "application/json") || !strings.Contains(b2, `"error":"unauthorized"`) {
+			t.Errorf("expected 401 JSON unauthorized for revoked cookie, got ct=%q body=%q", r2.Header.Get("Content-Type"), b2)
+		}
+
+		p, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !p.Public {
+			t.Errorf("paste visibility changed despite 401")
+		}
+	})
 }
+
 

@@ -2673,7 +2673,7 @@ func (s *Server) adminIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminUpdate(w http.ResponseWriter, r *http.Request) {
-	user := s.requireSession(w, r)
+	user := s.requireSessionJSON(w, r)
 	if user == nil {
 		return
 	}
@@ -3211,29 +3211,44 @@ func (s *Server) renderUsersOrProfile(w http.ResponseWriter, r *http.Request, us
 
 // ---- Auth helpers ----------------------------------------------------------
 
-func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.User {
+func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request) *config.User {
 	w.Header().Set("Cache-Control", "private, no-store")
 	sess := auth.GetSession(r, s.cfg.SecretKey)
 	if sess == nil || !auth.IsWithinMaxAge(sess, s.cfg.SessionMaxAge()) {
 		if sess != nil {
 			auth.ClearSession(w, s.isSecureRequest(r))
 		}
-		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
 	if revoked, err := s.users.IsSessionRevoked(sess.Jti); err != nil || revoked {
 		auth.ClearSession(w, s.isSecureRequest(r))
-		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
 	u, err := s.users.Get(sess.Username)
 	if err != nil || !auth.VerifyUser(sess, u, s.cfg.SecretKey) {
 		// User not found, disabled, or password changed
 		auth.ClearSession(w, s.isSecureRequest(r))
-		http.Redirect(w, r, "/admin/login", http.StatusFound)
 		return nil
 	}
 	auth.RefreshSessionWithMaxAge(w, u, sess, s.cfg.SecretKey, s.cfg.SessionTTL(), s.cfg.SessionMaxAge(), s.isSecureRequest(r))
+	return u
+}
+
+func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *config.User {
+	u := s.authenticateSession(w, r)
+	if u == nil {
+		http.Redirect(w, r, "/admin/login", http.StatusFound)
+		return nil
+	}
+	return u
+}
+
+func (s *Server) requireSessionJSON(w http.ResponseWriter, r *http.Request) *config.User {
+	u := s.authenticateSession(w, r)
+	if u == nil {
+		jsonErr(w, http.StatusUnauthorized, "unauthorized")
+		return nil
+	}
 	return u
 }
 
