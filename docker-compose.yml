@@ -8,6 +8,7 @@ services:
       - "no-new-privileges:true"
     read_only: true
     tmpfs:
+      # Increase size proportionally if max_file_size is raised above 25 MB.
       - "/tmp:size=128M,noexec,nosuid"
     ports:
       - "127.0.0.1:8080:8080"
