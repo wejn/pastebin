@@ -2121,4 +2121,114 @@ func TestSecurityAudit_Round4(t *testing.T) {
 			t.Errorf("31st invalid inbox POST status = %d, want 429", lastStatus)
 		}
 	})
+
+	t.Run("large text paste metadata-only rename skips revision archive and titles/labels strip BiDi", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "bigtxt.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		tok, err := ts.Create("alice", store.TokenKindAPI, "t", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			DatabasePath: dbPath,
+			UploadsDir:   filepath.Join(dir, "uploads"),
+			MaxFileSize:  4 * 1024 * 1024,
+			SecretKey:    "test-secret-key-32-bytes-minimum!",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		t.Cleanup(hs.Close)
+
+		bigText := bytes.Repeat([]byte("line of text\n"), 200000) // ~2.6 MB
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		mw.WriteField("title", "hello\u202egnp.world\x07")
+		hdr := make(textproto.MIMEHeader)
+		hdr.Set("Content-Disposition", `form-data; name="file"; filename="big.txt"`)
+		hdr.Set("Content-Type", "text/plain")
+		fw, _ := mw.CreatePart(hdr)
+		fw.Write(bigText)
+		mw.Close()
+		creq, _ := http.NewRequest("POST", hs.URL+"/api/paste", &buf)
+		creq.Header.Set("Content-Type", mw.FormDataContentType())
+		creq.Header.Set("Authorization", "Bearer "+tok.Value)
+		cresp, err := http.DefaultClient.Do(creq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pr pasteResp
+		json.NewDecoder(cresp.Body).Decode(&pr)
+		cresp.Body.Close()
+		if cresp.StatusCode != http.StatusOK {
+			t.Fatalf("create big text status = %d", cresp.StatusCode)
+		}
+
+		p0, err := st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p0.Title.String != "hellognp.world" {
+			t.Errorf("sanitized title = %q, want %q", p0.Title.String, "hellognp.world")
+		}
+
+		// Metadata-only rename on >2MB text paste should succeed without archiving a revision
+		form := url.Values{"title": {"Renamed\u202e\nTitle"}, "filename": {"renamed.log"}}.Encode()
+		ureq, _ := http.NewRequest("PUT", hs.URL+"/api/paste/"+pr.ID, strings.NewReader(form))
+		ureq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ureq.Header.Set("Authorization", "Bearer "+tok.Value)
+		uresp, err := http.DefaultClient.Do(ureq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uresp.Body.Close()
+		if uresp.StatusCode != http.StatusOK {
+			t.Fatalf("rename big text status = %d, want 200", uresp.StatusCode)
+		}
+		p1, err := st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p1.Title.String != "RenamedTitle" || p1.Filename.String != "renamed.log" || p1.FileSize.Int64 != int64(len(bigText)) {
+			t.Errorf("unexpected renamed big text metadata: title=%q fn=%q size=%d (want %d)", p1.Title.String, p1.Filename.String, p1.FileSize.Int64, len(bigText))
+		}
+		if cnt, _ := st.CountRevisions(pr.ID); cnt != 0 {
+			t.Errorf("expected 0 revisions for metadata-only rename of >2MB text paste, got %d", cnt)
+		}
+
+		// Token label strips BiDi/control chars
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		tForm := url.Values{"kind": {"api"}, "label": {"tok\u202elabel\x00x"}}.Encode()
+		tr := h.postForm(aliceSession, "/admin/tokens", tForm)
+		tr.Body.Close()
+		if tr.StatusCode != http.StatusFound {
+			t.Fatalf("token create status = %d, want 302", tr.StatusCode)
+		}
+		toks, _ := h.ts.ListByOwner("alice")
+		found := false
+		for _, tk := range toks {
+			if tk.Label.String == "toklabelx" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("expected sanitized token label %q in %+v", "toklabelx", toks)
+		}
+	})
 }

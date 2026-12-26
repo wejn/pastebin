@@ -49,9 +49,10 @@ const (
 	multipartMemLimit = 4 << 20
 	maxTTLDays        = 3650
 	newTokenFlashName = "_pbin_newtok"
-	maxTitleRunes     = 256
-	maxLabelRunes     = 128
-	maxLinkifyURLLen  = 2048
+	maxTitleRunes        = 256
+	maxLabelRunes        = 128
+	maxLinkifyURLLen     = 2048
+	maxInlineRenderBytes = 2 * 1024 * 1024
 )
 
 type ctxKey int
@@ -644,7 +645,7 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	title := strings.TrimSpace(r.FormValue("title"))
+	title := sanitizeTextMeta(r.FormValue("title"))
 	if utf8.RuneCountInString(title) > maxTitleRunes {
 		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
 		return
@@ -796,7 +797,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	title := strings.TrimSpace(r.FormValue("title"))
+	title := sanitizeTextMeta(r.FormValue("title"))
 	if utf8.RuneCountInString(title) > maxTitleRunes {
 		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
 		return
@@ -970,7 +971,7 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 
 		newTitle := paste.Title.String
 		if hasTitle {
-			newTitle = strings.TrimSpace(titleVal)
+			newTitle = sanitizeTextMeta(titleVal)
 			if utf8.RuneCountInString(newTitle) > maxTitleRunes {
 				jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
 				return
@@ -1036,13 +1037,6 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	curBody, err := readPasteText(paste)
-	if err != nil {
-		jsonErr(w, http.StatusInternalServerError, "cannot read paste content")
-		return
-	}
-
-	newBody := curBody
 	bodyVal, hasBody := postFormField(r, "body")
 	if hasBody {
 		if int64(len(bodyVal)) > s.cfg.MaxFileSize {
@@ -1053,12 +1047,11 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusUnprocessableEntity, "binary content not allowed in text edit")
 			return
 		}
-		newBody = bodyVal
 	}
 
 	newTitle := paste.Title.String
 	if titleVal, ok := postFormField(r, "title"); ok {
-		newTitle = strings.TrimSpace(titleVal)
+		newTitle = sanitizeTextMeta(titleVal)
 		if utf8.RuneCountInString(newTitle) > maxTitleRunes {
 			jsonErr(w, http.StatusBadRequest, fmt.Sprintf("title too long (max %d characters)", maxTitleRunes))
 			return
@@ -1086,6 +1079,55 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 	if !hasBody && !postFormHas(r, "title") && !postFormHas(r, "filename") {
 		jsonErr(w, http.StatusBadRequest, "provide body, title, or filename")
 		return
+	}
+
+	// Metadata-only rename of large text pastes (> maxInlineRenderBytes) avoids
+	// reading the whole file into memory or archiving multi-MB bodies into SQLite.
+	if !hasBody && paste.FilePath.Valid && paste.FileSize.Valid && paste.FileSize.Int64 > maxInlineRenderBytes {
+		changed := newTitle != paste.Title.String || newFilename != paste.Filename.String
+		if !changed {
+			maxRev, _ := s.store.MaxRevision(id)
+			jsonOK(w, map[string]interface{}{
+				"ok":      true,
+				"id":      paste.ID,
+				"changed": false,
+				"rev":     maxRev + 1,
+				"url":     s.baseURL(r) + "/p/" + paste.ID,
+			})
+			return
+		}
+		newRev, err := s.store.Update(id, user.Username, user.IsAdmin, store.UpdateParams{
+			Title:        newTitle,
+			Filename:     newFilename,
+			ContentType:  newCT,
+			FileSize:     paste.FileSize.Int64,
+			Body:         nil,
+			EditedBy:     user.Username,
+			SaveRevision: false,
+		})
+		if err != nil {
+			jsonErr(w, storeStatus(err), err.Error())
+			return
+		}
+		jsonOK(w, map[string]interface{}{
+			"ok":      true,
+			"id":      paste.ID,
+			"changed": true,
+			"rev":     newRev,
+			"url":     s.baseURL(r) + "/p/" + paste.ID,
+		})
+		return
+	}
+
+	curBody, err := readPasteText(paste)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "cannot read paste content")
+		return
+	}
+
+	newBody := curBody
+	if hasBody {
+		newBody = bodyVal
 	}
 
 	changed := newBody != curBody || newTitle != paste.Title.String || newFilename != paste.Filename.String
@@ -1489,7 +1531,6 @@ func (s *Server) pasteShow(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Cache-Control", "private, no-store")
 
-	const maxInlineRenderBytes = 2 * 1024 * 1024
 	inlineTooLarge := false
 	latestTooLarge := false
 
@@ -2607,7 +2648,7 @@ func (s *Server) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid kind", http.StatusBadRequest)
 		return
 	}
-	label := strings.TrimSpace(r.FormValue("label"))
+	label := sanitizeTextMeta(r.FormValue("label"))
 	if utf8.RuneCountInString(label) > maxLabelRunes {
 		http.Error(w, fmt.Sprintf("label too long (max %d characters)", maxLabelRunes), http.StatusBadRequest)
 		return
@@ -3687,6 +3728,19 @@ func postFormField(r *http.Request, key string) (string, bool) {
 func postFormHas(r *http.Request, key string) bool {
 	_, ok := postFormField(r, key)
 	return ok
+}
+
+func sanitizeTextMeta(raw string) string {
+	s := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return -1
+		}
+		if (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f {
+			return -1
+		}
+		return r
+	}, raw)
+	return strings.TrimSpace(s)
 }
 
 func sanitizeFilename(raw string) string {
