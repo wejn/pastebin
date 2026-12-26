@@ -31,6 +31,7 @@ func canonicalOriginHost(scheme, host string) string {
 	s := strings.ToLower(scheme)
 	h := strings.ToLower(strings.TrimSpace(host))
 	if name, port, err := net.SplitHostPort(h); err == nil {
+		name = strings.TrimRight(name, ".")
 		if (s == "http" && port == "80") || (s == "https" && port == "443") {
 			if strings.Contains(name, ":") {
 				return "[" + name + "]"
@@ -39,7 +40,7 @@ func canonicalOriginHost(scheme, host string) string {
 		}
 		return net.JoinHostPort(name, port)
 	}
-	return h
+	return strings.TrimRight(h, ".")
 }
 
 func (s *Server) isSandboxHost(r *http.Request) bool {
@@ -135,7 +136,12 @@ func (s *Server) sandboxPreview(w http.ResponseWriter, r *http.Request) {
 		}
 		paste, err = s.store.GetAdmin(id)
 		if err != nil {
-			http.Error(w, err.Error(), storeStatus(err))
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		expected := s.signPreviewToken(paste.ID, paste.UpdatedAt.String, exp)
+		if !hmac.Equal([]byte(sig), []byte(expected)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		if paste.ExpiresAt.Valid {
@@ -144,11 +150,6 @@ func (s *Server) sandboxPreview(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, store.ErrExpired.Error(), http.StatusGone)
 				return
 			}
-		}
-		expected := s.signPreviewToken(paste.ID, paste.UpdatedAt.String, exp)
-		if !hmac.Equal([]byte(sig), []byte(expected)) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
 	} else {
@@ -165,15 +166,46 @@ func (s *Server) sandboxPreview(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := os.ReadFile(paste.FilePath.String)
-	if err != nil {
-		http.Error(w, "file not found", http.StatusNotFound)
-		return
-	}
 
 	name := filepath.Base(paste.FilePath.String)
 	if paste.Filename.Valid && paste.Filename.String != "" {
 		name = paste.Filename.String
+	}
+
+	f, err := os.Open(paste.FilePath.String)
+	if err != nil {
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	if fi.Size() > maxInlineRenderBytes {
+		w.Header().Set("Content-Security-Policy", sandboxFallbackCSP)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", formatContentDisposition("inline", name))
+		w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
+		io.Copy(w, f)
+		return
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, maxInlineRenderBytes+1))
+	if err != nil {
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	if len(data) > maxInlineRenderBytes {
+		w.Header().Set("Content-Security-Policy", sandboxFallbackCSP)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", formatContentDisposition("inline", name))
+		w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
+		w.Write(data)
+		io.Copy(w, f)
+		return
 	}
 
 	clean, ok := stripPreviewNavigation(data, ct)
@@ -186,11 +218,7 @@ func (s *Server) sandboxPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	serveCT := paste.ContentType.String
-	if serveCT == "" {
-		serveCT = ct
-	}
-	w.Header().Set("Content-Type", serveCT)
+	w.Header().Set("Content-Type", ct+"; charset=utf-8")
 	w.Header().Set("Content-Disposition", formatContentDisposition("inline", name))
 	w.Header().Set("Content-Length", strconv.Itoa(len(clean)))
 	w.Write(clean)
@@ -207,105 +235,107 @@ func isDroppedNavElement(local string) bool {
 
 func stripPreviewNavigation(data []byte, mediaType string) ([]byte, bool) {
 	if mediaType == "text/html" {
-		return stripHTMLNavigation(data), true
+		return stripHTMLNavigation(data)
 	}
 	return stripXMLNavigation(data)
 }
 
-func stripHTMLNavigation(data []byte) []byte {
-	z := html.NewTokenizer(bytes.NewReader(data))
+func shouldDropHTMLNode(n *html.Node) bool {
+	if n.Type != html.ElementNode {
+		return false
+	}
+	switch strings.ToLower(n.Data) {
+	case "link", "base":
+		return true
+	case "meta":
+		for _, attr := range n.Attr {
+			if strings.EqualFold(attr.Key, "http-equiv") || strings.EqualFold(attr.Key, "charset") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pruneHTMLNavNodes(parent *html.Node) {
+	for c := parent.FirstChild; c != nil; {
+		next := c.NextSibling
+		if shouldDropHTMLNode(c) {
+			parent.RemoveChild(c)
+		} else {
+			pruneHTMLNavNodes(c)
+		}
+		c = next
+	}
+}
+
+func stripHTMLNavigation(data []byte) ([]byte, bool) {
+	doc, err := html.ParseWithOptions(bytes.NewReader(data), html.ParseOptionEnableScripting(false))
+	if err != nil {
+		return nil, false
+	}
+	pruneHTMLNavNodes(doc)
 	var out bytes.Buffer
 	out.Grow(len(data))
-	for {
-		tt := z.Next()
-		if tt == html.ErrorToken {
-			break
-		}
-		raw := z.Raw()
-		if tt == html.StartTagToken || tt == html.SelfClosingTagToken || tt == html.EndTagToken {
-			rawCopy := make([]byte, len(raw))
-			copy(rawCopy, raw)
-			tok := z.Token()
-			name := strings.ToLower(tok.Data)
-			if name == "link" || name == "base" {
-				continue
-			}
-			if name == "meta" && (tt == html.StartTagToken || tt == html.SelfClosingTagToken) {
-				isRefresh := false
-				for _, attr := range tok.Attr {
-					if strings.EqualFold(attr.Key, "http-equiv") && strings.EqualFold(strings.TrimSpace(attr.Val), "refresh") {
-						isRefresh = true
-						break
-					}
-				}
-				if isRefresh {
-					continue
-				}
-			}
-			out.Write(rawCopy)
-			continue
-		}
-		out.Write(raw)
+	if err := html.Render(&out, doc); err != nil {
+		return nil, false
 	}
-	return out.Bytes()
+	return out.Bytes(), true
 }
 
 func stripXMLNavigation(data []byte) ([]byte, bool) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	needsStrip := false
+	var out bytes.Buffer
+	var prev int64
+	stripped := false
+
+	dropRange := func(start, end int64) {
+		if !stripped {
+			out.Grow(len(data))
+			out.Write(data[:start])
+			stripped = true
+		}
+		if lt := bytes.IndexByte(data[start:end], '<'); lt > 0 {
+			out.Write(data[start : start+int64(lt)])
+		}
+		prev = end
+	}
+
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
+			if stripped {
+				out.Write(data[prev:])
+			}
 			break
 		}
 		if err != nil {
 			return nil, false
 		}
+		start := prev
+		end := dec.InputOffset()
 		switch t := tok.(type) {
 		case xml.StartElement:
 			if isDroppedNavElement(t.Name.Local) {
-				needsStrip = true
-			}
-		case xml.ProcInst:
-			if strings.EqualFold(t.Target, "xml-stylesheet") {
-				needsStrip = true
-			}
-		}
-	}
-	if !needsStrip {
-		return data, true
-	}
-
-	var out bytes.Buffer
-	dec2 := xml.NewDecoder(bytes.NewReader(data))
-	enc := xml.NewEncoder(&out)
-	for {
-		tok, err := dec2.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, false
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if isDroppedNavElement(t.Name.Local) {
-				if err := dec2.Skip(); err != nil {
+				if err := dec.Skip(); err != nil {
 					return nil, false
 				}
+				dropRange(start, dec.InputOffset())
 				continue
 			}
 		case xml.ProcInst:
 			if strings.EqualFold(t.Target, "xml-stylesheet") {
+				dropRange(start, end)
 				continue
 			}
 		}
-		if err := enc.EncodeToken(tok); err != nil {
-			return nil, false
+		if stripped {
+			out.Write(data[start:end])
 		}
+		prev = end
 	}
-	if err := enc.Flush(); err != nil {
-		return nil, false
+	if !stripped {
+		return data, true
 	}
 	return out.Bytes(), true
 }

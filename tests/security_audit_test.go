@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"image"
 	"image/color"
@@ -2671,8 +2672,8 @@ func TestSecurityAudit_Round5(t *testing.T) {
 		if prevResp.StatusCode != http.StatusOK {
 			t.Fatalf("sandbox HTML preview status=%d body=%s", prevResp.StatusCode, prevBody)
 		}
-		if prevResp.Header.Get("Content-Type") != "text/html" {
-			t.Errorf("sandbox HTML Content-Type = %q, want text/html", prevResp.Header.Get("Content-Type"))
+		if prevResp.Header.Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Errorf("sandbox HTML Content-Type = %q, want text/html; charset=utf-8", prevResp.Header.Get("Content-Type"))
 		}
 		if prevResp.Header.Get("Content-Security-Policy") != wantSandboxCSP {
 			t.Errorf("sandbox HTML CSP = %q, want %q", prevResp.Header.Get("Content-Security-Policy"), wantSandboxCSP)
@@ -2712,7 +2713,7 @@ func TestSecurityAudit_Round5(t *testing.T) {
 		}
 		svgBody := readBody(svgResp)
 		svgResp.Body.Close()
-		if svgResp.StatusCode != http.StatusOK || svgResp.Header.Get("Content-Type") != "image/svg+xml" {
+		if svgResp.StatusCode != http.StatusOK || svgResp.Header.Get("Content-Type") != "image/svg+xml; charset=utf-8" {
 			t.Errorf("sandbox SVG status=%d ct=%q", svgResp.StatusCode, svgResp.Header.Get("Content-Type"))
 		}
 		if strings.Contains(strings.ToLower(svgBody), "refresh") || strings.Contains(strings.ToLower(svgBody), "<meta") {
@@ -3142,6 +3143,266 @@ mod.cmd_edit(Args(), %q, %q)
 		}
 		if cnt, _ := st.CountRevisions(big.ID); cnt != 0 {
 			t.Errorf("expected 0 revisions after metadata-only rename, got %d", cnt)
+		}
+	})
+}
+
+func TestSecurityAudit_Round7(t *testing.T) {
+	origNow := auth.Now
+	t.Cleanup(func() { auth.Now = origNow })
+	baseTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	auth.Now = func() time.Time { return baseTime }
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sandbox_r7.db")
+	database, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	st := store.New(database)
+	ts := store.NewTokenStore(database)
+	us := store.NewUserStore(database)
+	hash, _ := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+	if err := us.Upsert("alice", string(hash), true); err != nil {
+		t.Fatal(err)
+	}
+	apiTok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		DatabasePath:   dbPath,
+		UploadsDir:     filepath.Join(dir, "uploads"),
+		MaxFileSize:    4 << 20, // 4 MB so >2 MB preview fallback can be tested
+		SecretKey:      "test-secret-key-32-bytes-minimum!",
+		BaseURL:        "http://paste.local",
+		SandboxBaseURL: "http://sandbox.local",
+	}
+	srv, err := server.New(cfg, st, ts, us)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var logBuf bytes.Buffer
+	logW := &syncWriter{mu: &mu, buf: &logBuf}
+	srv.SetLogger(log.New(logW, "", 0))
+
+	mainSrv := httptest.NewServer(srv)
+	t.Cleanup(mainSrv.Close)
+	sbSrv := httptest.NewServer(srv.SandboxHandler())
+	t.Cleanup(sbSrv.Close)
+
+	upload := func(name, ct, content string, public bool) pasteResp {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		if public {
+			mw.WriteField("public", "true")
+		}
+		hdr := make(textproto.MIMEHeader)
+		hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, name))
+		hdr.Set("Content-Type", ct)
+		fw, _ := mw.CreatePart(hdr)
+		fw.Write([]byte(content))
+		mw.Close()
+		req, _ := http.NewRequest("POST", mainSrv.URL+"/api/paste", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer "+apiTok.Value)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("upload %s status=%d body=%s", name, resp.StatusCode, readBody(resp))
+		}
+		var pr pasteResp
+		json.NewDecoder(resp.Body).Decode(&pr)
+		return pr
+	}
+
+	t.Run("strips meta refresh inside noscript and svg foreign-content title", func(t *testing.T) {
+		payload := `<!DOCTYPE html><html><head><title>t</title></head><body>` +
+			`<noscript><meta http-equiv="refresh" content="0;url=https://evil.example/ns"><link rel="stylesheet" href="https://evil.example/a.css"></noscript>` +
+			`<svg><title><meta http-equiv="refresh" content="0;url=https://evil.example/svg"><base href="https://evil.example/"></title><circle r="3"/></svg>` +
+			`<p>safe</p></body></html>`
+		pr := upload("bypass.html", "text/html", payload, true)
+		resp, err := http.Get(sbSrv.URL + "/p/" + pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := readBody(resp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+		}
+		lower := strings.ToLower(body)
+		for _, bad := range []string{"evil.example", "<meta", "<link", "<base"} {
+			if strings.Contains(lower, bad) {
+				t.Errorf("sandbox leaked %q: %s", bad, body)
+			}
+		}
+		if !strings.Contains(body, "<p>safe</p>") {
+			t.Errorf("sandbox dropped benign content: %s", body)
+		}
+	})
+
+	t.Run("forces UTF-8 Content-Type and strips meta charset", func(t *testing.T) {
+		payload := `<!DOCTYPE html><html><head><meta charset="iso-2022-jp"><meta http-equiv="Content-Type" content="text/html; charset=iso-2022-jp"></head><body><p>utf8</p></body></html>`
+		pr := upload("charset.html", "text/html; charset=iso-2022-jp", payload, true)
+		resp, err := http.Get(sbSrv.URL + "/p/" + pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := readBody(resp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+		}
+		if got := resp.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
+			t.Errorf("Content-Type = %q, want text/html; charset=utf-8", got)
+		}
+		lower := strings.ToLower(body)
+		if strings.Contains(lower, "iso-2022-jp") || strings.Contains(lower, "<meta") {
+			t.Errorf("sandbox kept meta charset/http-equiv: %s", body)
+		}
+	})
+
+	t.Run("trailing-dot Host dispatches to sandbox handler", func(t *testing.T) {
+		pr := upload("dot.html", "text/html", "<p>dot</p>", true)
+		okReq := httptest.NewRequest("GET", "http://sandbox.local./p/"+pr.ID, nil)
+		okRec := httptest.NewRecorder()
+		srv.ServeHTTP(okRec, okReq)
+		if okRec.Code != http.StatusOK || okRec.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("trailing-dot /p/{id}: code=%d rp=%q", okRec.Code, okRec.Header().Get("Referrer-Policy"))
+		}
+		admReq := httptest.NewRequest("GET", "http://sandbox.local./admin", nil)
+		admRec := httptest.NewRecorder()
+		srv.ServeHTTP(admRec, admReq)
+		if admRec.Code != http.StatusNotFound {
+			t.Errorf("trailing-dot /admin: code=%d, want 404", admRec.Code)
+		}
+	})
+
+	t.Run("forged preview signature returns uniform 403 without existence or expiry oracle", func(t *testing.T) {
+		activePriv := upload("act.html", "text/html", "<p>active</p>", false)
+		expiredPriv := upload("exp.html", "text/html", "<p>expired</p>", false)
+		if err := st.SetExpiry(expiredPriv.ID, baseTime.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		futureExp := baseTime.Add(time.Hour).Unix()
+		for _, id := range []string{"doesnotexist", activePriv.ID, expiredPriv.ID} {
+			r, err := http.Get(fmt.Sprintf("%s/p/%s?exp=%d&sig=forged", sbSrv.URL, id, futureExp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := strings.TrimSpace(readBody(r))
+			r.Body.Close()
+			if r.StatusCode != http.StatusForbidden || body != "forbidden" {
+				t.Errorf("forged sig for %s: status=%d body=%q, want 403 forbidden", id, r.StatusCode, body)
+			}
+		}
+	})
+
+	t.Run("percent-encoded sig query key is redacted from access logs", func(t *testing.T) {
+		priv := upload("logsig.html", "text/html", "<p>secret</p>", false)
+		viewReq, _ := http.NewRequest("GET", mainSrv.URL+"/p/"+priv.ID, nil)
+		viewReq.Header.Set("Authorization", "Bearer "+apiTok.Value)
+		viewResp, err := http.DefaultClient.Do(viewReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewHTML := readBody(viewResp)
+		viewResp.Body.Close()
+		rePrev := regexp.MustCompile(`http://sandbox\.local/p/` + regexp.QuoteMeta(priv.ID) + `\?exp=([0-9]+)&(?:amp;)?sig=([A-Za-z0-9_-]+)`)
+		m := rePrev.FindStringSubmatch(viewHTML)
+		if m == nil {
+			t.Fatalf("missing signed PreviewURL in HTML")
+		}
+		expVal, sigVal := m[1], m[2]
+
+		r, err := http.Get(fmt.Sprintf("%s/p/%s?exp=%s&%%73ig=%s", sbSrv.URL, priv.ID, expVal, sigVal))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("percent-encoded sig preview status=%d, want 200", r.StatusCode)
+		}
+		logged := waitLogContains(logW, "?[redacted]", 2*time.Second)
+		if strings.Contains(logged, sigVal) {
+			t.Errorf("access log leaked preview sig via percent-encoded key: %s", logged)
+		}
+	})
+
+	t.Run("stripped namespaced SVG remains well-formed without duplicate xmlns", func(t *testing.T) {
+		rawSVG := `<?xml version="1.0" encoding="UTF-8"?>` +
+			`<?xml-stylesheet type="text/xsl" href="https://evil.example/s.xsl"?>` +
+			`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">` +
+			`<link xmlns="http://www.w3.org/1999/xhtml" rel="dns-prefetch" href="https://evil.example"/>` +
+			`<circle r="4" fill="green"/>` +
+			`</svg>`
+		pr := upload("ns.svg", "image/svg+xml", rawSVG, true)
+		resp, err := http.Get(sbSrv.URL + "/p/" + pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := readBody(resp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+		}
+		if strings.Contains(strings.ToLower(body), "evil.example") || strings.Contains(strings.ToLower(body), "xml-stylesheet") || strings.Contains(strings.ToLower(body), "<link") {
+			t.Errorf("SVG leaked nav element/PI: %s", body)
+		}
+		if !strings.Contains(body, `<circle r="4" fill="green"/>`) {
+			t.Errorf("SVG lost circle element: %s", body)
+		}
+		dec := xml.NewDecoder(strings.NewReader(body))
+		for {
+			tok, err := dec.Token()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("stripped SVG is not well-formed XML: %v\nbody=%s", err, body)
+			}
+			if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "svg" {
+				xmlnsCount := 0
+				for _, a := range se.Attr {
+					if a.Name.Space == "" && a.Name.Local == "xmlns" {
+						xmlnsCount++
+					}
+				}
+				if xmlnsCount > 1 {
+					t.Errorf("duplicate xmlns on <svg>: %+v\nbody=%s", se.Attr, body)
+				}
+			}
+		}
+	})
+
+	t.Run("markup paste larger than 2 MB falls back to text/plain on sandbox preview", func(t *testing.T) {
+		big := "<p>" + strings.Repeat("x", 2*1024*1024+128) + "</p>"
+		pr := upload("huge.html", "text/html", big, true)
+		resp, err := http.Get(sbSrv.URL + "/p/" + pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := readBody(resp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d", resp.StatusCode)
+		}
+		if got := resp.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+			t.Errorf("Content-Type = %q, want text/plain; charset=utf-8", got)
+		}
+		wantCSP := "sandbox; default-src 'none'; frame-ancestors 'none'"
+		if got := resp.Header.Get("Content-Security-Policy"); got != wantCSP {
+			t.Errorf("CSP = %q, want %q", got, wantCSP)
+		}
+		if len(body) != len(big) {
+			t.Errorf("body len = %d, want %d", len(body), len(big))
 		}
 	})
 }

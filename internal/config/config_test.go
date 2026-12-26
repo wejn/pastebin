@@ -273,6 +273,29 @@ users:
 			t.Errorf("expected same-origin error, got %v", err)
 		}
 
+		pNoBase := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+sandbox_base_url: "https://raw.pbin-usercontent.example"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		if _, err := Load(pNoBase); err == nil || !strings.Contains(err.Error(), "requires base_url") {
+			t.Errorf("expected requires base_url error, got %v", err)
+		}
+
+		pSameDot := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+base_url: "https://paste.example.com"
+sandbox_base_url: "https://paste.example.com."
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		if _, err := Load(pSameDot); err == nil || !strings.Contains(err.Error(), "different origin") {
+			t.Errorf("expected trailing-dot same-origin error, got %v", err)
+		}
+
 		pListenOnly := writeTempConfig(t, `
 secret_key: "0123456789abcdef0123456789abcdef"
 sandbox_listen_addr: "127.0.0.1:8081"

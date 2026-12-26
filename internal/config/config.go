@@ -182,11 +182,12 @@ func Load(path string) (*Config, error) {
 		if err != nil || (su.Scheme != "http" && su.Scheme != "https") || su.Host == "" || su.RawQuery != "" || su.Fragment != "" {
 			return nil, fmt.Errorf("sandbox_base_url must be a valid http:// or https:// URL without query or fragment")
 		}
-		if cfg.BaseURL != "" {
-			bu, _ := url.Parse(cfg.BaseURL)
-			if canonicalOrigin(bu) == canonicalOrigin(su) {
-				return nil, fmt.Errorf("sandbox_base_url must use a different origin than base_url")
-			}
+		if cfg.BaseURL == "" {
+			return nil, fmt.Errorf("sandbox_base_url requires base_url")
+		}
+		bu, _ := url.Parse(cfg.BaseURL)
+		if canonicalOrigin(bu) == canonicalOrigin(su) {
+			return nil, fmt.Errorf("sandbox_base_url must use a different origin than base_url")
 		}
 	}
 	if cfg.SandboxListenAddr != "" && cfg.SandboxBaseURL == "" {
@@ -308,6 +309,7 @@ func canonicalOrigin(u *url.URL) string {
 	scheme := strings.ToLower(u.Scheme)
 	host := strings.ToLower(strings.TrimSpace(u.Host))
 	if name, port, err := net.SplitHostPort(host); err == nil {
+		name = strings.TrimRight(name, ".")
 		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
 			if strings.Contains(name, ":") {
 				host = "[" + name + "]"
@@ -317,6 +319,8 @@ func canonicalOrigin(u *url.URL) string {
 		} else {
 			host = net.JoinHostPort(name, port)
 		}
+	} else {
+		host = strings.TrimRight(host, ".")
 	}
 	return scheme + "://" + host
 }

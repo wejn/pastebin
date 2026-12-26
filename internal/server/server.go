@@ -304,7 +304,26 @@ func isInboxPath(p string) bool {
 
 func hasSigQueryParam(query string) bool {
 	lower := strings.ToLower(query)
-	return strings.HasPrefix(lower, "sig=") || strings.Contains(lower, "&sig=")
+	if strings.HasPrefix(lower, "sig=") || strings.Contains(lower, "&sig=") || strings.Contains(lower, ";sig=") {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(query, func(r rune) bool { return r == '&' || r == ';' }) {
+		key := part
+		if eq := strings.IndexByte(part, '='); eq >= 0 {
+			key = part[:eq]
+		}
+		if key == "" {
+			continue
+		}
+		unesc, err := url.QueryUnescape(key)
+		if err != nil {
+			return true
+		}
+		if strings.EqualFold(unesc, "sig") {
+			return true
+		}
+	}
+	return false
 }
 
 func redactRequestURI(decodedPath, rawURI string) string {
