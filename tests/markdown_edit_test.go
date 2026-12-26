@@ -631,7 +631,7 @@ func TestCLI_Edit(t *testing.T) {
 	}
 
 	// Edit via stdin + update title and filename
-	out, err = runCLI("# CLI Updated\n", nil, "edit", pasteID, "-t", "CLI Doc v2", "-f", "updated.md")
+	out, err = runCLI("# CLI Updated\n", nil, "edit", pasteID, "-t", "CLI Doc v2", "-f", "updated.md", "-")
 	if err != nil {
 		t.Fatalf("cli edit stdin failed: %v\n%s", err, out)
 	}

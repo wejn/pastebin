@@ -474,14 +474,13 @@ def cmd_edit(args, url, token):
         except UnicodeDecodeError:
             die(f"file is not valid UTF-8 text: {args.file}")
         has_body = True
-    elif args.file == "-" or not sys.stdin.isatty():
+    elif args.file == "-" or (not fields and not sys.stdin.isatty()):
         raw = sys.stdin.buffer.read()
-        if args.file == "-" or raw or not fields:
-            try:
-                fields["body"] = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                die("stdin is not valid UTF-8 text")
-            has_body = True
+        try:
+            fields["body"] = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            die("stdin is not valid UTF-8 text")
+        has_body = True
     elif not fields:
         # Interactive edit via $VISUAL / $EDITOR
         status, raw, headers = fetch_raw(f"{url}/p/{_seg(args.id)}/raw", token, max_bytes=2 * 1024 * 1024 + 1)
@@ -624,8 +623,9 @@ options:
 
 subcommand edit:
   ID                     paste ID (not available with inbox-only config)
-  FILE                   new content file (- or piped stdin; omit to open $EDITOR,
-                         or pass only -t/-f to rename any paste including images/binaries)
+  FILE                   new content file (- for stdin, required with -t/-f; omit
+                         without -t/-f to read piped stdin or open $EDITOR, or
+                         pass only -t/-f to rename any paste including images/binaries)
   -t, --title TITLE      update title
   -f, --filename NAME    update filename/extension (e.g. notes.md, photo.png)
 

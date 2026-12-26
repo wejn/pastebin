@@ -4580,6 +4580,77 @@ func TestSecurityAudit_Round12(t *testing.T) {
 			t.Errorf("expected <p>safe</p> to survive stripping, got: %s", nsBody)
 		}
 	})
+
+	t.Run("pbin-cli edit -t does not consume non-empty stdin unless '-' is passed", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		h := newHarness(t)
+		cliPath, err := filepath.Abs("../pbin-cli")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+			filename: "note.txt",
+			body:     "original body\n",
+			title:    "Initial",
+		})
+
+		runCLI := func(stdin string, args ...string) (string, error) {
+			cmd := exec.Command("python3", append([]string{cliPath}, args...)...)
+			cmd.Env = append(os.Environ(),
+				"PBIN_URL="+h.srv.URL,
+				"PBIN_TOKEN="+h.aliceToken,
+			)
+			cmd.Stdin = strings.NewReader(stdin)
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+
+		// 1. Metadata-only edit with non-empty stdin must preserve original body.
+		if out, err := runCLI("leftover-loop-line\n", "edit", pr.ID, "-t", "Renamed"); err != nil {
+			t.Fatalf("cli edit -t failed: %v\n%s", err, out)
+		}
+		p, err := h.st.GetAdmin(pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Title.String != "Renamed" {
+			t.Errorf("title = %q, want Renamed", p.Title.String)
+		}
+		raw1 := h.getBearer(h.aliceToken, "/p/"+pr.ID+"/raw")
+		body1 := readBody(raw1)
+		raw1.Body.Close()
+		if body1 != "original body\n" {
+			t.Errorf("edit -t overwrote body with stdin: got %q, want %q", body1, "original body\n")
+		}
+
+		// 2. Explicit '-' with -t updates both title and body.
+		if out, err := runCLI("replaced body\n", "edit", pr.ID, "-t", "Replaced", "-"); err != nil {
+			t.Fatalf("cli edit -t - failed: %v\n%s", err, out)
+		}
+		p, _ = h.st.GetAdmin(pr.ID)
+		if p.Title.String != "Replaced" {
+			t.Errorf("title = %q, want Replaced", p.Title.String)
+		}
+		raw2 := h.getBearer(h.aliceToken, "/p/"+pr.ID+"/raw")
+		body2 := readBody(raw2)
+		raw2.Body.Close()
+		if body2 != "replaced body\n" {
+			t.Errorf("edit -t - body = %q, want %q", body2, "replaced body\n")
+		}
+
+		// 3. No -t/-f flags still reads piped stdin.
+		if out, err := runCLI("piped body\n", "edit", pr.ID); err != nil {
+			t.Fatalf("cli edit stdin failed: %v\n%s", err, out)
+		}
+		raw3 := h.getBearer(h.aliceToken, "/p/"+pr.ID+"/raw")
+		body3 := readBody(raw3)
+		raw3.Body.Close()
+		if body3 != "piped body\n" {
+			t.Errorf("edit piped body = %q, want %q", body3, "piped body\n")
+		}
+	})
 }
 
 
