@@ -5,6 +5,8 @@ base_url: "https://paste.example.com"
 # short-lived URLs for private/shared pastes.
 # sandbox_base_url: "https://raw.pbin-usercontent.example"
 # Optional dedicated listener for sandbox_base_url (exposes only GET /p/{id}).
+# In Docker with a host reverse proxy, bind ":8081" inside the container and
+# publish "127.0.0.1:8081:8081" in docker-compose.yml.
 # sandbox_listen_addr: "127.0.0.1:8081"
 database_path: "/data/pbin.db"
 uploads_dir: "/data/uploads"

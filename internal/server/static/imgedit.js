@@ -504,6 +504,7 @@
   // ---- save ----------------------------------------------------------------
 
   async function save() {
+    if (saveBtn.disabled) return;
     closeText(true);
     if (hIdx <= 0) { status('nothing to save'); return; }
     const v = st.crop || { x: 0, y: 0, w: W, h: H };

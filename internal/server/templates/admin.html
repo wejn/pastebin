@@ -713,28 +713,34 @@ async function bulkDownload() {
   let done = 0, fail = 0;
   const usedNames = new Set();
 
-  // fetch all in parallel
-  await Promise.all(rows.map(async row => {
-    const id = row.dataset.id;
-    const base = (row.dataset.filename || id).replace(/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\/\\:]/g, '_').replace(/^\.+/, '') || id;
-    let name = base;
-    let suffix = 1;
-    const dot = base.lastIndexOf('.');
-    while (usedNames.has(name)) {
-      name = dot > 0 ? base.slice(0, dot) + '-' + suffix + base.slice(dot) : base + '-' + suffix;
-      suffix++;
-    }
-    usedNames.add(name);
+  // fetch with bounded concurrency
+  const concurrency = Math.min(6, rows.length);
+  let nextIdx = 0;
+  async function worker() {
+    while (nextIdx < rows.length) {
+      const row = rows[nextIdx++];
+      const id = row.dataset.id;
+      const base = (row.dataset.filename || id).replace(/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\/\\:]/g, '_').replace(/^\.+/, '') || id;
+      let name = base;
+      let suffix = 1;
+      const dot = base.lastIndexOf('.');
+      while (usedNames.has(name)) {
+        name = dot > 0 ? base.slice(0, dot) + '-' + suffix + base.slice(dot) : base + '-' + suffix;
+        suffix++;
+      }
+      usedNames.add(name);
 
-    try {
-      const r = await fetch('/p/'+id+'/raw');
-      if (!r.ok) { fail++; return; }
-      const buf = await r.arrayBuffer();
-      files[name] = new Uint8Array(buf);
-      done++;
-      setProgress('fetching… ' + done + '/' + rows.length);
-    } catch { fail++; }
-  }));
+      try {
+        const r = await fetch('/p/'+id+'/raw');
+        if (!r.ok) { fail++; continue; }
+        const buf = await r.arrayBuffer();
+        files[name] = new Uint8Array(buf);
+        done++;
+        setProgress('fetching… ' + done + '/' + rows.length);
+      } catch { fail++; }
+    }
+  }
+  await Promise.all(Array.from({length: concurrency}, worker));
 
   if (!Object.keys(files).length) {
     setProgress('nothing to download', true); return;

@@ -4067,7 +4067,127 @@ func TestSecurityAudit_Round11(t *testing.T) {
 		r2.Body.Close()
 		h.assertStatus(r2, http.StatusUnprocessableEntity)
 	})
+
+	t.Run("large text paste in /admin links to ?rename=1, imgedit guards double-save, and CLI caps edit read", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "large_r11.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		apiTok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			DatabasePath: dbPath,
+			UploadsDir:   filepath.Join(dir, "uploads"),
+			MaxFileSize:  4 << 20,
+			SecretKey:    "test-secret-key-32-bytes-minimum!",
+			BaseURL:      "http://paste.local",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		tsrv := httptest.NewServer(srv)
+		t.Cleanup(tsrv.Close)
+
+		// Upload a >2 MB text paste.
+		big := bytes.Repeat([]byte("a"), 2*1024*1024+100)
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		hdr := make(textproto.MIMEHeader)
+		hdr.Set("Content-Disposition", `form-data; name="file"; filename="big.txt"`)
+		hdr.Set("Content-Type", "text/plain; charset=utf-8")
+		fw, _ := mw.CreatePart(hdr)
+		fw.Write(big)
+		mw.Close()
+		req, _ := http.NewRequest("POST", tsrv.URL+"/api/paste", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer "+apiTok.Value)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pr pasteResp
+		json.NewDecoder(resp.Body).Decode(&pr)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("upload big.txt status=%d", resp.StatusCode)
+		}
+
+		// Login and check /admin links to ?rename=1 rather than ?edit=1.
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		lr, err := client.Post(tsrv.URL+"/admin/login", "application/x-www-form-urlencoded", strings.NewReader("username=alice&password=alicepw"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ck := findCookie(lr, auth.CookieName)
+		lr.Body.Close()
+		if ck == nil {
+			t.Fatal("expected session cookie")
+		}
+		adminReq, _ := http.NewRequest("GET", tsrv.URL+"/admin", nil)
+		adminReq.AddCookie(ck)
+		ar, err := client.Do(adminReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		adminHTML := readBody(ar)
+		ar.Body.Close()
+		if strings.Contains(adminHTML, "/p/"+pr.ID+"?edit=1") {
+			t.Errorf("/admin linked >2 MB text paste to ?edit=1 instead of ?rename=1")
+		}
+		if !strings.Contains(adminHTML, "/p/"+pr.ID+"?rename=1") {
+			t.Errorf("/admin missing ?rename=1 link for >2 MB text paste")
+		}
+
+		// imgedit.js guards save() against double-save.
+		jsBytes, err := os.ReadFile("../internal/server/static/imgedit.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(jsBytes), "if (saveBtn.disabled) return;") {
+			t.Errorf("imgedit.js missing saveBtn.disabled re-entrancy guard in save()")
+		}
+
+		// pbin-cli edit rejects >2 MB paste cleanly with read cap.
+		if _, err := exec.LookPath("python3"); err == nil {
+			cliPath, err := filepath.Abs("../pbin-cli")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("python3", "-c", fmt.Sprintf(`
+import importlib.machinery, importlib.util, io, sys, types
+loader = importlib.machinery.SourceFileLoader("pbin_cli", %q)
+spec = importlib.util.spec_from_loader("pbin_cli", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+sys.stdin = types.SimpleNamespace(isatty=lambda: True)
+args = mod.parse_edit([%q])
+mod.cmd_edit(args, %q, %q)
+`, cliPath, pr.ID, tsrv.URL, apiTok.Value))
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("expected pbin-cli edit to fail on >2 MB paste, got: %s", string(out))
+			}
+			if !strings.Contains(string(out), "too large") {
+				t.Errorf("expected 'too large' error from pbin-cli edit, got: %s", string(out))
+			}
+		}
+	})
 }
+
 
 
 

@@ -215,6 +215,12 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 // restoreImageRevision restores a file-backed revision by copying its archive
 // into place (the archive itself stays, so history remains intact).
 func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, user *config.User, paste *store.Paste, rev *store.Revision) {
+	relUpload, ok := s.acquireUpload(r.Context())
+	if !ok {
+		jsonErr(w, http.StatusServiceUnavailable, "server busy, try again shortly")
+		return
+	}
+	defer relUpload()
 	data, err := os.ReadFile(rev.FilePath.String)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "cannot read revision file")

@@ -1274,7 +1274,9 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 
 	// Metadata-only rename of large text pastes (> maxInlineRenderBytes) avoids
 	// reading the whole file into memory or archiving multi-MB bodies into SQLite.
-	if !hasBody && paste.FilePath.Valid && paste.FileSize.Valid && paste.FileSize.Int64 > maxInlineRenderBytes {
+	isLargeText := (paste.FilePath.Valid && paste.FileSize.Valid && paste.FileSize.Int64 > maxInlineRenderBytes) ||
+		(!paste.FilePath.Valid && len(paste.Body.String) > maxInlineRenderBytes)
+	if !hasBody && isLargeText {
 		changed := newTitle != paste.Title.String || newFilename != paste.Filename.String
 		if !changed {
 			maxRev, _ := s.store.MaxRevision(id)
@@ -1287,11 +1289,15 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		fileSize := paste.FileSize.Int64
+		if !paste.FilePath.Valid {
+			fileSize = int64(len(paste.Body.String))
+		}
 		newRev, err := s.store.Update(id, user.Username, user.IsAdmin, store.UpdateParams{
 			Title:        newTitle,
 			Filename:     newFilename,
 			ContentType:  newCT,
-			FileSize:     paste.FileSize.Int64,
+			FileSize:     fileSize,
 			Body:         nil,
 			EditedBy:     user.Username,
 			SaveRevision: false,
@@ -4163,6 +4169,9 @@ func isEditableText(p *store.Paste) bool {
 
 func isPasteRowEditable(p store.PasteRow) bool {
 	if p.FilePath.Valid {
+		if p.FileSize.Valid && p.FileSize.Int64 > maxInlineRenderBytes {
+			return false
+		}
 		ct := ""
 		if p.ContentType.Valid {
 			ct = p.ContentType.String
@@ -4179,6 +4188,9 @@ func isPasteRowEditable(p store.PasteRow) bool {
 		return false
 	}
 	if p.Body.Valid {
+		if len(p.Body.String) > maxInlineRenderBytes {
+			return false
+		}
 		return isPrintableText(p.Body.String)
 	}
 	return false
