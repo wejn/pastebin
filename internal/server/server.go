@@ -28,6 +28,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +78,7 @@ type Server struct {
 	inboxTokenLimiter     *rateLimiter
 	inboxFailLimiter      *rateLimiter
 	bearerFailLimiter     *rateLimiter
+	bcryptSem             chan struct{}
 	pasteLocks            [64]sync.Mutex
 	tmpls                 *template.Template
 	logger                *log.Logger
@@ -93,6 +95,13 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 			_ = csrf.AddTrustedOrigin(u.Scheme + "://" + u.Host)
 		}
 	}
+	bcryptSlots := runtime.NumCPU()
+	if bcryptSlots < 2 {
+		bcryptSlots = 2
+	}
+	if bcryptSlots > 8 {
+		bcryptSlots = 8
+	}
 	s := &Server{
 		cfg:                   cfg,
 		store:                 st,
@@ -108,6 +117,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		inboxTokenLimiter:     newRateLimiter(cfg.InboxTokenDailyLimit(), 24*time.Hour, 4096),
 		inboxFailLimiter:      newRateLimiter(30, time.Minute, 4096),
 		bearerFailLimiter:     newRateLimiter(30, time.Minute, 4096),
+		bcryptSem:             make(chan struct{}, bcryptSlots),
 		logger:                log.Default(),
 	}
 	if cfg.SandboxBaseURL != "" {
@@ -1033,8 +1043,9 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, storeStatus(err), err.Error())
 		return
 	}
-	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
-	if err := parseFormOrMultipart(r, s.multipartMaxMemory()); err != nil {
+	maxEditBytes := min(s.cfg.MaxFileSize, int64(maxInlineRenderBytes))
+	s.limitBody(w, r, maxEditBytes+64*1024)
+	if err := parseFormOrMultipart(r, min(maxEditBytes+1024, multipartMemLimit)); err != nil {
 		if isMaxBytesError(err) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "request too large")
 			return
@@ -1132,12 +1143,26 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 
 	bodyVal, hasBody := postFormField(r, "body")
 	if hasBody {
-		if int64(len(bodyVal)) > s.cfg.MaxFileSize {
-			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
+		if int64(len(bodyVal)) > maxEditBytes {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large (max 2 MB for text edits)")
 			return
 		}
 		if !isPrintableText(bodyVal) {
 			jsonErr(w, http.StatusUnprocessableEntity, "binary content not allowed in text edit")
+			return
+		}
+		existingTooLarge := false
+		if paste.FilePath.Valid {
+			if paste.FileSize.Valid && paste.FileSize.Int64 > maxInlineRenderBytes {
+				existingTooLarge = true
+			} else if st, err := os.Stat(paste.FilePath.String); err == nil && st.Size() > maxInlineRenderBytes {
+				existingTooLarge = true
+			}
+		} else if int64(len(paste.Body.String)) > maxInlineRenderBytes {
+			existingTooLarge = true
+		}
+		if existingTooLarge {
+			jsonErr(w, http.StatusRequestEntityTooLarge, "paste too large for text edit (max 2 MB; rename only or upload a new paste)")
 			return
 		}
 	}
@@ -2267,6 +2292,19 @@ func (s *Server) clientIP(r *http.Request) string {
 	return host
 }
 
+func (s *Server) acquireBcrypt(ctx context.Context) (func(), bool) {
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case s.bcryptSem <- struct{}{}:
+		return func() { <-s.bcryptSem }, true
+	case <-ctx.Done():
+		return nil, false
+	case <-timer.C:
+		return nil, false
+	}
+}
+
 func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	ipKey := rateLimitKey(s.clientIP(r))
@@ -2297,6 +2335,15 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "login.html", map[string]interface{}{"Error": "too many login attempts, try again later", "Nonce": cspNonce(r)})
 		return
 	}
+
+	release, ok := s.acquireBcrypt(r.Context())
+	if !ok {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusTooManyRequests)
+		s.render(w, "login.html", map[string]interface{}{"Error": "server busy, try again shortly", "Nonce": cspNonce(r)})
+		return
+	}
+	defer release()
 
 	if len(password) > 72 {
 		if username != "" {
@@ -2862,7 +2909,13 @@ func (s *Server) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 		renderErr("password must be at most 72 bytes")
 		return
 	}
+	release, ok := s.acquireBcrypt(r.Context())
+	if !ok {
+		http.Error(w, "server busy, try again shortly", http.StatusTooManyRequests)
+		return
+	}
 	hash, err := store.HashPassword(password)
+	release()
 	if err != nil {
 		renderErr("hash error")
 		return
@@ -2935,7 +2988,14 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		current := r.FormValue("current_password")
-		if !user.CheckPassword(current) {
+		relCur, ok := s.acquireBcrypt(r.Context())
+		if !ok {
+			http.Error(w, "server busy, try again shortly", http.StatusTooManyRequests)
+			return
+		}
+		matched := user.CheckPassword(current)
+		relCur()
+		if !matched {
 			s.passwordChangeLimiter.record(pwKey)
 			s.renderUsersOrProfile(w, r, user, target, "current password is incorrect")
 			return
@@ -2956,7 +3016,13 @@ func (s *Server) adminUserSetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	relHash, ok := s.acquireBcrypt(r.Context())
+	if !ok {
+		http.Error(w, "server busy, try again shortly", http.StatusTooManyRequests)
+		return
+	}
 	hash, err := store.HashPassword(newPw)
+	relHash()
 	if err != nil {
 		http.Error(w, "hash error", http.StatusInternalServerError)
 		return

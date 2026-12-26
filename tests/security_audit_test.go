@@ -3047,6 +3047,103 @@ mod.cmd_edit(Args(), %q, %q)
 			t.Errorf("expected no files written under uploadsDir, found %d entries", len(entries))
 		}
 	})
+
+	t.Run("text body edits are capped at 2 MB while metadata-only renames still work on larger pastes", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "editcap.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		apiTok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			DatabasePath: dbPath,
+			UploadsDir:   filepath.Join(dir, "uploads"),
+			MaxFileSize:  4 << 20, // 4 MB uploads allowed
+			SecretKey:    "test-secret-key-32-bytes-minimum!",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		t.Cleanup(hs.Close)
+
+		create := func(name, body string) pasteResp {
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			mw.WriteField("body", body)
+			mw.WriteField("filename", name)
+			mw.Close()
+			req, _ := http.NewRequest("POST", hs.URL+"/api/paste", &buf)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			req.Header.Set("Authorization", "Bearer "+apiTok.Value)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("create %s status=%d body=%s", name, resp.StatusCode, readBody(resp))
+			}
+			var pr pasteResp
+			json.NewDecoder(resp.Body).Decode(&pr)
+			return pr
+		}
+		putEdit := func(id string, fields map[string]string) int {
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			for k, v := range fields {
+				mw.WriteField(k, v)
+			}
+			mw.Close()
+			req, _ := http.NewRequest("PUT", hs.URL+"/api/paste/"+id, &buf)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			req.Header.Set("Authorization", "Bearer "+apiTok.Value)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			return resp.StatusCode
+		}
+
+		// Small paste cannot be edited to >2 MB body.
+		small := create("small.txt", "hello")
+		tooBig := strings.Repeat("a", 2*1024*1024+1)
+		if got := putEdit(small.ID, map[string]string{"body": tooBig}); got != http.StatusRequestEntityTooLarge {
+			t.Errorf("edit to 2MB+1 status=%d, want 413", got)
+		}
+
+		// 2.5 MB paste can be uploaded, cannot have its body edited (413, 0 revisions),
+		// and can still be renamed via metadata-only update (200, 0 revisions).
+		bigBody := strings.Repeat("b", 2*1024*1024+512*1024)
+		big := create("big.txt", bigBody)
+		if got := putEdit(big.ID, map[string]string{"body": "shrunk"}); got != http.StatusRequestEntityTooLarge {
+			t.Errorf("edit 2.5MB paste body status=%d, want 413", got)
+		}
+		if cnt, _ := st.CountRevisions(big.ID); cnt != 0 {
+			t.Errorf("expected 0 revisions after rejected edit, got %d", cnt)
+		}
+		if got := putEdit(big.ID, map[string]string{"title": "Big Log", "filename": "big.log"}); got != http.StatusOK {
+			t.Errorf("metadata-only rename of 2.5MB paste status=%d, want 200", got)
+		}
+		if cnt, _ := st.CountRevisions(big.ID); cnt != 0 {
+			t.Errorf("expected 0 revisions after metadata-only rename, got %d", cnt)
+		}
+	})
 }
 
 
