@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
@@ -3879,4 +3880,116 @@ func TestSecurityAudit_Round11(t *testing.T) {
 			t.Errorf("sandbox output leaked meta referrer: %s", bodyRef)
 		}
 	})
+
+	t.Run("ZIP Central Directory baseOffset=0 fallback bypass rejected while normal ZIP lists", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "zip_r11.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("alicepw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		apiTok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			DatabasePath: dbPath,
+			UploadsDir:   filepath.Join(dir, "uploads"),
+			MaxFileSize:  4 << 20,
+			SecretKey:    "test-secret-key-32-bytes-minimum!",
+			BaseURL:      "http://paste.local",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		tsrv := httptest.NewServer(srv)
+		t.Cleanup(tsrv.Close)
+
+		uploadZip := func(name string, data []byte) pasteResp {
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			mw.WriteField("public", "true")
+			hdr := make(textproto.MIMEHeader)
+			hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, name))
+			hdr.Set("Content-Type", "application/zip")
+			fw, _ := mw.CreatePart(hdr)
+			fw.Write(data)
+			mw.Close()
+			req, _ := http.NewRequest("POST", tsrv.URL+"/api/paste", &buf)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			req.Header.Set("Authorization", "Bearer "+apiTok.Value)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("upload %s status=%d body=%s", name, resp.StatusCode, readBody(resp))
+			}
+			var pr pasteResp
+			json.NewDecoder(resp.Body).Decode(&pr)
+			return pr
+		}
+
+		// Crafted ZIP: 65536 minimal 46-byte CD headers at offset 0 (~3.02 MB),
+		// EOCD claiming totalEntries=0, dirSize=46, dirOffset=0.
+		var cdHdr [46]byte
+		copy(cdHdr[0:4], []byte{0x50, 0x4b, 0x01, 0x02})
+		var evil bytes.Buffer
+		evil.Grow(65536*46 + 22)
+		for i := 0; i < 65536; i++ {
+			evil.Write(cdHdr[:])
+		}
+		var eocd [22]byte
+		copy(eocd[0:4], []byte{0x50, 0x4b, 0x05, 0x06})
+		binary.LittleEndian.PutUint16(eocd[8:10], 0)   // entries this disk
+		binary.LittleEndian.PutUint16(eocd[10:12], 0)  // total entries (wraps 65536 -> 0)
+		binary.LittleEndian.PutUint32(eocd[12:16], 46) // claimed dirSize
+		binary.LittleEndian.PutUint32(eocd[16:20], 0)  // dirOffset=0 triggers baseOffset=0
+		evil.Write(eocd[:])
+
+		evilPR := uploadZip("bomb.zip", evil.Bytes())
+		resp, err := http.Get(tsrv.URL + "/p/" + evilPR.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := readBody(resp)
+		resp.Body.Close()
+		if !strings.Contains(body, "zip archive has too many entries to list") {
+			t.Errorf("expected baseOffset=0 bypass ZIP to be rejected, got: %s", truncate(body, 300))
+		}
+
+		// Normal ZIP still lists properly.
+		var good bytes.Buffer
+		zw := zip.NewWriter(&good)
+		w, err := zw.Create("hello.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write([]byte("world"))
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		goodPR := uploadZip("ok.zip", good.Bytes())
+		resp2, err := http.Get(tsrv.URL + "/p/" + goodPR.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body2 := readBody(resp2)
+		resp2.Body.Close()
+		if !strings.Contains(body2, "hello.txt") {
+			t.Errorf("expected normal ZIP to list hello.txt, got: %s", truncate(body2, 300))
+		}
+	})
 }
+

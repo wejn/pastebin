@@ -3526,20 +3526,36 @@ const (
 // without parsing all entries into memory. Validates comment length so trailing
 // spoofed signatures inside ZIP comments are skipped, and rejects ZIP64 markers
 // or oversized Central Directories (which also defeats 16-bit entry wrap-around).
-func eocdExceeds(buf []byte, idx, limit int) bool {
+func eocdExceeds(f *os.File, fileSize, eocdOffset int64, buf []byte, idx, limit int) bool {
 	totalEntries := binary.LittleEndian.Uint16(buf[idx+10 : idx+12])
 	dirSize := binary.LittleEndian.Uint32(buf[idx+12 : idx+16])
 	dirOffset := binary.LittleEndian.Uint32(buf[idx+16 : idx+20])
 	hasZIP64Loc := idx >= 20 &&
 		buf[idx-20] == 0x50 && buf[idx-19] == 0x4b &&
 		buf[idx-18] == 0x06 && buf[idx-17] == 0x07
-	return totalEntries == 0xFFFF ||
+	if totalEntries == 0xFFFF ||
 		int(totalEntries) > limit ||
 		dirSize == 0xFFFF ||
 		dirSize == 0xFFFFFFFF ||
 		dirOffset == 0xFFFFFFFF ||
 		dirSize > maxZipCDBytes ||
-		hasZIP64Loc
+		hasZIP64Loc {
+		return true
+	}
+	if eocdOffset-int64(dirSize) < 0 || fileSize-(eocdOffset-int64(dirSize)) > maxZipCDBytes+65557 {
+		return true
+	}
+	// Go's archive/zip.readDirectoryEnd resets baseOffset to 0 if a valid CD
+	// header exists at dirOffset, and then reads headers unboundedly without
+	// respecting dirSize (defeating the 16-bit entry-count check via wrap-around).
+	baseOffset := eocdOffset - int64(dirSize) - int64(dirOffset)
+	if baseOffset > 0 && fileSize-int64(dirOffset) > maxZipCDBytes {
+		var sig [4]byte
+		if _, err := f.ReadAt(sig[:], int64(dirOffset)); err != nil || sig == [4]byte{0x50, 0x4b, 0x01, 0x02} {
+			return true
+		}
+	}
+	return false
 }
 
 func zipExceedsEntryLimit(path string, limit int) bool {
@@ -3568,7 +3584,8 @@ func zipExceedsEntryLimit(path string, limit int) bool {
 		if buf[i] == 0x50 && buf[i+1] == 0x4b && buf[i+2] == 0x05 && buf[i+3] == 0x06 {
 			commentLen := int(binary.LittleEndian.Uint16(buf[i+20 : i+22]))
 			if commentLen == len(buf)-(i+22) {
-				if eocdExceeds(buf, i, limit) {
+				eocdOff := st.Size() - int64(len(buf)) + int64(i)
+				if eocdExceeds(f, st.Size(), eocdOff, buf, i, limit) {
 					return true
 				}
 				break
@@ -3592,7 +3609,8 @@ func zipExceedsEntryLimit(path string, limit int) bool {
 					break
 				}
 				off := len(buf) - wLen + i
-				return eocdExceeds(buf, off, limit)
+				eocdOff := st.Size() - int64(len(buf)) + int64(off)
+				return eocdExceeds(f, st.Size(), eocdOff, buf, off, limit)
 			}
 		}
 		if wLen == len(buf) {
