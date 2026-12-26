@@ -4796,4 +4796,106 @@ func TestSecurityAudit_Round13(t *testing.T) {
 		resp.Body.Close()
 		h.assertStatus(resp, http.StatusOK)
 	})
+
+	t.Run("clientIP fails closed on malformed XFF and uses rightmost X-Real-IP", func(t *testing.T) {
+		h := newHarness(t)
+		var mu sync.Mutex
+		var buf bytes.Buffer
+		w := &syncWriter{mu: &mu, buf: &buf}
+		h.s.SetLogger(log.New(w, "", 0))
+
+		// Malformed rightmost XFF ("unknown") must NOT skip left into spoofed 198.51.100.9.
+		req1, _ := http.NewRequest("GET", h.url("/admin/login"), nil)
+		req1.Header.Set("X-Forwarded-For", "198.51.100.9, unknown")
+		req1.Header.Set("X-Real-IP", "203.0.113.42")
+		r1, err := h.client().Do(req1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r1.Body.Close()
+		logged := waitLogContains(w, "203.0.113.42", 2*time.Second)
+		if strings.Contains(logged, "198.51.100.9") {
+			t.Errorf("clientIP skipped malformed XFF into spoofed IP: %q", logged)
+		}
+		if !strings.Contains(logged, "203.0.113.42") {
+			t.Errorf("expected fail-closed X-Real-IP 203.0.113.42 in log, got: %q", logged)
+		}
+
+		// Malformed XFF with ip:port also fails closed to X-Real-IP.
+		req2, _ := http.NewRequest("GET", h.url("/admin/login"), nil)
+		req2.Header.Set("X-Forwarded-For", "198.51.100.11, 203.0.113.1:12345")
+		req2.Header.Add("X-Real-IP", "198.51.100.77")
+		req2.Header.Add("X-Real-IP", "203.0.113.88")
+		r2, err := h.client().Do(req2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r2.Body.Close()
+		logged = waitLogContains(w, "203.0.113.88", 2*time.Second)
+		if strings.Contains(logged, "198.51.100.11") || strings.Contains(logged, "198.51.100.77") {
+			t.Errorf("clientIP used spoofed left-hand header: %q", logged)
+		}
+		if !strings.Contains(logged, "203.0.113.88") {
+			t.Errorf("expected rightmost X-Real-IP 203.0.113.88 in log, got: %q", logged)
+		}
+
+		// Empty trailing token in XFF fails closed.
+		req3, _ := http.NewRequest("GET", h.url("/admin/login"), nil)
+		req3.Header.Set("X-Forwarded-For", "198.51.100.12, ")
+		req3.Header.Add("X-Real-IP", "198.51.100.13")
+		req3.Header.Add("X-Real-IP", "not-an-ip")
+		r3, err := h.client().Do(req3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r3.Body.Close()
+		logged = waitLogContains(w, "127.0.0.1", 2*time.Second)
+		if strings.Contains(logged, "198.51.100.12") || strings.Contains(logged, "198.51.100.13") {
+			t.Errorf("clientIP fell through malformed trailing headers: %q", logged)
+		}
+	})
+
+	t.Run("distributed login failures trigger per-account cap without affecting other users", func(t *testing.T) {
+		h := newHarness(t)
+		noRedir := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+		for i := 0; i < 60; i++ {
+			form := url.Values{"username": {"alice"}, "password": {"wrong"}}.Encode()
+			req, _ := http.NewRequest("POST", h.url("/admin/login"), strings.NewReader(form))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", i+1))
+			r, err := noRedir.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+			if r.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("attempt %d: status=%d, want 401", i+1, r.StatusCode)
+			}
+		}
+
+		// 61st distinct IP for alice -> 429
+		formAlice := url.Values{"username": {"alice"}, "password": {"alicepw"}}.Encode()
+		req429, _ := http.NewRequest("POST", h.url("/admin/login"), strings.NewReader(formAlice))
+		req429.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req429.Header.Set("X-Forwarded-For", "198.51.100.200")
+		r429, err := noRedir.Do(req429)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r429.Body.Close()
+		h.assertStatus(r429, http.StatusTooManyRequests)
+
+		// Bob can still log in from another IP.
+		formBob := url.Values{"username": {"bob"}, "password": {"bobpw"}}.Encode()
+		reqBob, _ := http.NewRequest("POST", h.url("/admin/login"), strings.NewReader(formBob))
+		reqBob.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		reqBob.Header.Set("X-Forwarded-For", "198.51.100.201")
+		rBob, err := noRedir.Do(reqBob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rBob.Body.Close()
+		h.assertStatus(rBob, http.StatusFound)
+	})
 }

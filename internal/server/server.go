@@ -73,6 +73,7 @@ type Server struct {
 	trustedProxies    []netip.Prefix
 	loginLimiter          *rateLimiter
 	loginUserLimiter      *rateLimiter
+	loginAccountLimiter   *rateLimiter
 	passwordChangeLimiter *rateLimiter
 	inboxLimiter          *rateLimiter
 	inboxTokenLimiter     *rateLimiter
@@ -115,6 +116,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		trustedProxies:        trusted,
 		loginLimiter:          newRateLimiter(20, time.Minute, 4096),
 		loginUserLimiter:      newRateLimiter(10, time.Minute, 4096),
+		loginAccountLimiter:   newRateLimiter(60, time.Minute, 4096),
 		passwordChangeLimiter: newRateLimiter(10, time.Minute, 4096),
 		inboxLimiter:          newRateLimiter(cfg.InboxRateLimit(), time.Minute, 4096),
 		inboxTokenLimiter:     newRateLimiter(cfg.InboxTokenDailyLimit(), 24*time.Hour, 4096),
@@ -2387,22 +2389,35 @@ func (s *Server) clientIP(r *http.Request) string {
 	}
 	if s.isTrustedProxy(r.RemoteAddr) {
 		if xffVals := r.Header.Values("X-Forwarded-For"); len(xffVals) > 0 {
+		xffLoop:
 			for h := len(xffVals) - 1; h >= 0; h-- {
 				parts := strings.Split(xffVals[h], ",")
 				for i := len(parts) - 1; i >= 0; i-- {
 					cand := strings.TrimSpace(parts[i])
-					if addr, err := netip.ParseAddr(cand); err == nil {
-						addr = addr.Unmap()
-						if !s.isTrustedProxy(addr.String()) {
-							return addr.String()
-						}
+					if cand == "" {
+						break xffLoop
+					}
+					addr, err := netip.ParseAddr(cand)
+					if err != nil {
+						break xffLoop
+					}
+					addr = addr.Unmap()
+					if !s.isTrustedProxy(addr.String()) {
+						return addr.String()
 					}
 				}
 			}
 		}
-		if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); xr != "" {
-			if addr, err := netip.ParseAddr(xr); err == nil {
-				return addr.Unmap().String()
+		if xrVals := r.Header.Values("X-Real-IP"); len(xrVals) > 0 {
+			for i := len(xrVals) - 1; i >= 0; i-- {
+				xr := strings.TrimSpace(xrVals[i])
+				if xr == "" {
+					continue
+				}
+				if addr, err := netip.ParseAddr(xr); err == nil {
+					return addr.Unmap().String()
+				}
+				break
 			}
 		}
 	}
@@ -2475,7 +2490,7 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 		rateUser = "<invalid>"
 	}
 	userIPKey := rateUser + "|" + ipKey
-	if username != "" && !s.loginUserLimiter.check(userIPKey) {
+	if username != "" && (!s.loginUserLimiter.check(userIPKey) || !s.loginAccountLimiter.check(rateUser)) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusTooManyRequests)
 		s.render(w, "login.html", map[string]interface{}{"Error": "too many login attempts, try again later", "Nonce": cspNonce(r)})
@@ -2494,6 +2509,7 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 	if len(password) > 72 {
 		if username != "" {
 			s.loginUserLimiter.record(userIPKey)
+			s.loginAccountLimiter.record(rateUser)
 		}
 		_ = bcrypt.CompareHashAndPassword(getDummyPasswordHash(), []byte("pbin-overlong-password"))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -2506,6 +2522,7 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil || u.Disabled || u.PasswordHash == "" {
 		if username != "" {
 			s.loginUserLimiter.record(userIPKey)
+			s.loginAccountLimiter.record(rateUser)
 		}
 		_ = bcrypt.CompareHashAndPassword(getDummyPasswordHash(), []byte(password))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -2515,6 +2532,7 @@ func (s *Server) adminDoLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !u.CheckPassword(password) {
 		s.loginUserLimiter.record(userIPKey)
+		s.loginAccountLimiter.record(rateUser)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		s.render(w, "login.html", map[string]interface{}{"Error": "invalid credentials", "Nonce": cspNonce(r)})
