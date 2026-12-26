@@ -340,6 +340,7 @@ server {
     listen 443 ssl;
     server_name paste.example.com;
     client_max_body_size 50M;
+    add_header Strict-Transport-Security "max-age=63072000" always;
 
     # Prevent inbox tokens from being written to nginx access logs in plaintext.
     location ^~ /inbox/ {
@@ -366,6 +367,7 @@ server {
     listen 443 ssl;
     server_name raw.pbin-usercontent.example;
     access_log off;
+    add_header Strict-Transport-Security "max-age=63072000" always;
 
     location / {
         proxy_pass http://127.0.0.1:8081;
@@ -378,6 +380,8 @@ server {
 ```
 
 When running pbin in Docker behind a host reverse proxy, traffic reaches the container from the Docker bridge gateway rather than `127.0.0.1`. Pin `trusted_proxies` in `config.yaml` to your reverse proxy's specific IP (for example `["172.17.0.1/32"]`) or place pbin and the proxy on a dedicated Docker network instead of trusting the entire bridge subnet, so sibling containers cannot spoof `X-Forwarded-For`, `X-Real-IP`, or `X-Forwarded-Proto`. Reverse proxies should always overwrite `X-Real-IP` and append to `X-Forwarded-For`.
+
+Note that `X-Forwarded-For` takes precedence over `X-Real-IP` when resolving client IPs, so any trusted reverse proxy must overwrite or append to `X-Forwarded-For` rather than setting only `X-Real-IP` (otherwise a client-supplied `X-Forwarded-For` can bypass rate limits). For internet-facing instances hosting public pastes, consider adding reverse-proxy rate limiting (e.g. nginx `limit_req`) on `/p/` routes, which perform uncached Markdown rendering, ZIP inspection, sandbox HTML parsing, and QR code generation.
 
 ---
 

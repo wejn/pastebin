@@ -4651,6 +4651,64 @@ func TestSecurityAudit_Round12(t *testing.T) {
 			t.Errorf("edit piped body = %q, want %q", body3, "piped body\n")
 		}
 	})
+
+	t.Run("expired paste hides non-admin edit/toggle/share controls in /admin while keeping extend/unexpire/delete and admin controls", func(t *testing.T) {
+		h := newHarness(t)
+		aliceSession := h.loginAs("alice")
+		bobSession := h.loginAs("bob")
+
+		_, pr := h.createPasteAPI(h.bobToken, pasteOpts{
+			filename: "exp.txt",
+			body:     "expiring soon",
+		})
+		if err := h.st.SetExpiry(pr.ID, time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Non-admin owner (bob) must not see toggle/share/edit controls,
+		// while extend/unexpire/delete remain available.
+		bobResp := h.get(bobSession, "/admin")
+		bobBody := readBody(bobResp)
+		bobResp.Body.Close()
+		h.assertStatus(bobResp, http.StatusOK)
+
+		for _, forbidden := range []string{
+			`id="toggle-` + pr.ID + `"`,
+			`id="ctoggle-` + pr.ID + `"`,
+			`id="share-` + pr.ID + `"`,
+			`id="cshare-` + pr.ID + `"`,
+			`/p/` + pr.ID + `?edit=1`,
+		} {
+			if strings.Contains(bobBody, forbidden) {
+				t.Errorf("non-admin /admin should hide %q on expired paste", forbidden)
+			}
+		}
+		for _, want := range []string{
+			`/admin/paste/` + pr.ID + `/extend`,
+			`/admin/paste/` + pr.ID + `/unexpire`,
+			`/admin/paste/` + pr.ID + `/delete`,
+		} {
+			if !strings.Contains(bobBody, want) {
+				t.Errorf("non-admin /admin should keep %q on expired paste", want)
+			}
+		}
+
+		// Admin (alice) keeps toggle, share, and edit controls.
+		aliceResp := h.get(aliceSession, "/admin")
+		aliceBody := readBody(aliceResp)
+		aliceResp.Body.Close()
+		h.assertStatus(aliceResp, http.StatusOK)
+
+		for _, want := range []string{
+			`id="toggle-` + pr.ID + `"`,
+			`id="share-` + pr.ID + `"`,
+			`/p/` + pr.ID + `?edit=1`,
+		} {
+			if !strings.Contains(aliceBody, want) {
+				t.Errorf("admin /admin should keep %q on expired paste", want)
+			}
+		}
+	})
 }
 
 
