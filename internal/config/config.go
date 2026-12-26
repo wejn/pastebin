@@ -42,9 +42,16 @@ type Config struct {
 	SessionMaxAgeDays int      `yaml:"session_max_age_days"`
 	InboxMaxPerMinute int      `yaml:"inbox_max_per_minute"`
 	MaxRevisions      int      `yaml:"max_revisions"`
+	RawInlineHTML     *bool    `yaml:"raw_inline_html"`
 	TrustedProxies    []string `yaml:"trusted_proxies"`
 	SecretKey         string   `yaml:"secret_key"`
 	Users             []User   `yaml:"users"`
+}
+
+// AllowRawInlineHTML reports whether HTML/XHTML/XML/SVG pastes are rendered inline
+// on /p/{id}/raw under a script-less CSP sandbox. Defaults to true.
+func (c *Config) AllowRawInlineHTML() bool {
+	return c.RawInlineHTML == nil || *c.RawInlineHTML
 }
 
 // SessionTTL returns the configured sliding session duration, defaulting to 7 days.

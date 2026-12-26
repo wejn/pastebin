@@ -7,6 +7,9 @@ session_ttl_days: 7        # sliding session TTL in days (default 7)
 session_max_age_days: 30   # absolute max session lifetime in days (default 30)
 inbox_max_per_minute: 30   # max uploads per IP per minute to /inbox (default 30)
 max_revisions: 50          # max archived revisions kept per paste (default 50)
+# Serve HTML/XHTML/XML/SVG inline on /p/{id}/raw under a script-less CSP sandbox
+# (opaque origin, no scripts/forms/plugins/external requests). Set false to serve as text/plain.
+raw_inline_html: true
 # Reverse proxies allowed to set X-Real-IP / X-Forwarded-For / X-Forwarded-Proto.
 # Loopback (127.0.0.1/8, ::1/128) is always trusted. Add your Docker bridge CIDR if proxying from host nginx.
 trusted_proxies: []

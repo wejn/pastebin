@@ -209,4 +209,35 @@ users:
 			}
 		}
 	})
+
+	t.Run("raw_inline_html defaults to true and respects false", func(t *testing.T) {
+		pDef := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+`)
+		cfgDef, err := Load(pDef)
+		if err != nil {
+			t.Fatalf("Load default failed: %v", err)
+		}
+		if !cfgDef.AllowRawInlineHTML() {
+			t.Errorf("AllowRawInlineHTML() = false, want true by default")
+		}
+
+		pFalse := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+raw_inline_html: false
+users:
+  - username: alice
+    password_hash: "$2a$10$hash"
+`)
+		cfgFalse, err := Load(pFalse)
+		if err != nil {
+			t.Fatalf("Load false failed: %v", err)
+		}
+		if cfgFalse.AllowRawInlineHTML() {
+			t.Errorf("AllowRawInlineHTML() = true, want false")
+		}
+	})
 }

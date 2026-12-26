@@ -64,6 +64,7 @@ session_ttl_days: 7                     # sliding session TTL in days, default 7
 session_max_age_days: 30                # absolute max session lifetime in days, default 30
 inbox_max_per_minute: 30                # max uploads per IP per minute to /inbox, default 30
 max_revisions: 50                       # max archived revisions kept per paste, default 50
+raw_inline_html: true                   # serve HTML/XHTML/XML/SVG inline under script-less CSP sandbox (false = text/plain)
 trusted_proxies: []                     # CIDRs/IPs allowed to set X-Real-IP / X-Forwarded-Proto (loopback always trusted)
 secret_key: "..."                       # min 32 chars, keep secret
 
@@ -91,6 +92,7 @@ Config-file `token` and `inbox_token` are convenience seeds — inserted into th
 | `session_max_age_days` | 30 | absolute maximum session lifetime in days |
 | `inbox_max_per_minute` | 30 | rate limit per IP for unauthenticated `/inbox` uploads |
 | `max_revisions` | 50 | maximum archived revisions retained per paste |
+| `raw_inline_html` | `true` | serve HTML/XHTML/XML/SVG inline on `/raw` under a script-less CSP sandbox; `false` normalizes to `text/plain` |
 | `trusted_proxies` | `[]` | CIDRs/IPs trusted for proxy headers (add Docker bridge subnet if proxying from host nginx) |
 | `base_url` | derived from request | recommended in production |
 | `secret_key` | — | required, min 32 chars |
@@ -261,13 +263,12 @@ Rendered Markdown on `/p/:id` is converted server-side with `goldmark` (raw HTML
 API tokens are stored hashed (SHA-256) in SQLite and displayed only once upon creation; inbox tokens remain visible in `/admin/tokens` so their upload URL can be copied.
 
 Disposition and content-type normalisation on `/raw`:
-- `text/html` and `application/xhtml+xml` → normalized to `text/plain; charset=utf-8`, `inline`
-- `image/svg+xml` → served inline under the CSP sandbox
-- Other `text/*`, `image/*`, PDF, JSON, XML → served with original type, `inline`
+- `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`, and `image/svg+xml` → when `raw_inline_html` is `true` (default), served `inline` with their real content type under a script-less CSP sandbox (`sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'`), so static layouts, inline CSS, and data-URI images/fonts render without scripts, forms, plugins, or external requests. When `raw_inline_html` is `false`, normalized to `text/plain; charset=utf-8`, `inline`
+- Other `text/*`, `image/*`, PDF, JSON → served with original type, `inline`
 - Other text-like types (`application/x-ruby`, `application/x-sh`, etc.) → served as `text/plain`, `inline`
 - Everything else → `attachment` (forced download)
 
-The CSP sandbox means even `image/svg+xml` pastes render inertly — no scripts execute and no resources load from external origins.
+The CSP sandbox means even HTML and `image/svg+xml` pastes render inertly — no scripts execute, no forms submit, and no resources load from external origins.
 
 ---
 

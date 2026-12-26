@@ -1315,16 +1315,18 @@ func TestSecurityAudit_Round3(t *testing.T) {
 			t.Errorf("plain text fake.png was stored as image/png")
 		}
 
-		// text/html served on /raw as text/plain; charset=utf-8.
+		// text/html served inline on /raw by default under script-less CSP sandbox.
 		_, htmlPr := h.createPasteAPI(h.aliceToken, pasteOpts{
 			filename:    "page.html",
-			fileContent: []byte("<script>alert(1)</script>"),
+			fileContent: []byte("<style>body{color:red}</style><script>alert(1)</script>"),
 			fileType:    "text/html",
 			public:      true,
 		})
 		hr := h.get(nil, "/p/"+htmlPr.ID+"/raw")
 		hr.Body.Close()
-		h.assertHeader(hr, "Content-Type", "text/plain; charset=utf-8")
+		h.assertHeader(hr, "Content-Type", "text/html")
+		h.assertHeader(hr, "Content-Disposition", "inline")
+		h.assertHeader(hr, "Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'")
 
 		// Valid PNG cannot be renamed to .md (422).
 		var pngBuf bytes.Buffer
@@ -1864,6 +1866,105 @@ func TestSecurityAudit_Round4(t *testing.T) {
 			r.Body.Close()
 			h.assertStatus(r, http.StatusOK)
 			h.assertHeader(r, "Cache-Control", "private, no-store")
+		}
+	})
+
+	t.Run("raw_inline_html renders HTML/XHTML/XML/SVG under script-less sandbox when on and plain text when off", func(t *testing.T) {
+		h := newHarness(t)
+		const wantCSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'"
+		markupTypes := []struct {
+			name string
+			ct   string
+			body string
+		}{
+			{"page.html", "text/html", "<style>p{color:green}</style><p>hi</p>"},
+			{"page.xhtml", "application/xhtml+xml", `<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>`},
+			{"doc.xml", "text/xml", "<root/>"},
+			{"data.xml", "application/xml", "<root/>"},
+			{"pic.svg", "image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>`},
+		}
+		for _, tc := range markupTypes {
+			_, pr := h.createPasteAPI(h.aliceToken, pasteOpts{
+				filename: tc.name, fileContent: []byte(tc.body), fileType: tc.ct, public: true,
+			})
+			r := h.get(nil, "/p/"+pr.ID+"/raw")
+			r.Body.Close()
+			h.assertStatus(r, http.StatusOK)
+			h.assertHeader(r, "Content-Type", tc.ct)
+			h.assertHeader(r, "Content-Disposition", "inline")
+			csp := r.Header.Get("Content-Security-Policy")
+			if csp != wantCSP {
+				t.Errorf("%s CSP = %q, want %q", tc.name, csp, wantCSP)
+			}
+			if strings.Contains(csp, "allow-scripts") || strings.Contains(csp, "allow-same-origin") {
+				t.Errorf("%s CSP unexpectedly allows scripts or same-origin: %q", tc.name, csp)
+			}
+		}
+
+		// With raw_inline_html: false, all 5 normalize to text/plain; charset=utf-8
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "nohtml.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		tok, err := ts.Create("alice", store.TokenKindAPI, "t", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		off := false
+		cfg := &config.Config{
+			DatabasePath:  dbPath,
+			UploadsDir:    filepath.Join(dir, "uploads"),
+			MaxFileSize:   1 << 20,
+			RawInlineHTML: &off,
+			SecretKey:     "test-secret-key-32-bytes-minimum!",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		t.Cleanup(hs.Close)
+
+		for _, tc := range markupTypes {
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			mw.WriteField("public", "true")
+			hdr := make(textproto.MIMEHeader)
+			hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, tc.name))
+			hdr.Set("Content-Type", tc.ct)
+			fw, _ := mw.CreatePart(hdr)
+			fw.Write([]byte(tc.body))
+			mw.Close()
+			req, _ := http.NewRequest("POST", hs.URL+"/api/paste", &buf)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			req.Header.Set("Authorization", "Bearer "+tok.Value)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pr pasteResp
+			json.NewDecoder(resp.Body).Decode(&pr)
+			resp.Body.Close()
+
+			rr, err := http.Get(hs.URL + "/p/" + pr.ID + "/raw")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rr.Body.Close()
+			if got := rr.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+				t.Errorf("raw_inline_html=false %s Content-Type = %q, want text/plain; charset=utf-8", tc.name, got)
+			}
 		}
 	})
 }

@@ -1751,13 +1751,22 @@ func (s *Server) pasteRaw(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Known browser-renderable types keep their real content-type (PDF, JSON,
-		// audio/*, video/*, image/svg+xml, …). HTML/XHTML are normalized to text/plain
-		// so uploaded HTML cannot trigger phishing pages or meta-refresh redirects.
-		// Unknown text-like types promoted by extension also normalize to text/plain.
+		// audio/*, video/*, image/svg+xml, …). When raw_inline_html is enabled
+		// (default), HTML/XHTML/XML/SVG are served inline under a script-less CSP
+		// sandbox (opaque origin, inline styles & data: images/fonts allowed, no
+		// scripts/forms/plugins/external requests). When disabled, they are
+		// normalized to text/plain; charset=utf-8. Unknown text-like types promoted
+		// by extension always normalize to text/plain.
 		serveCT := ct
 		base := baseCT(ct)
-		if extensionOverride || base == "text/html" || base == "application/xhtml+xml" {
+		if extensionOverride {
 			serveCT = "text/plain; charset=utf-8"
+		} else if isInlineMarkupType(base) {
+			if s.cfg.AllowRawInlineHTML() {
+				w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; form-action 'none'; base-uri 'none'")
+			} else {
+				serveCT = "text/plain; charset=utf-8"
+			}
 		}
 		w.Header().Set("Content-Type", serveCT)
 		if looksLikeBinary {
@@ -3230,6 +3239,14 @@ func canPromoteTextExtension(ct sql.NullString) bool {
 	return true
 }
 
+func isInlineMarkupType(base string) bool {
+	return base == "text/html" ||
+		base == "application/xhtml+xml" ||
+		base == "text/xml" ||
+		base == "application/xml" ||
+		base == "image/svg+xml"
+}
+
 // isBinaryType returns true for content types that should force a download
 // rather than inline display on /raw. Anything a browser can render natively
 // under a CSP sandbox gets inline disposition with its real content-type.
@@ -3245,6 +3262,7 @@ func isBinaryType(ct string) bool {
 		t == "application/pdf" ||
 		t == "application/json" ||
 		t == "application/xml" ||
+		t == "application/xhtml+xml" ||
 		t == "application/javascript" {
 		return false
 	}
