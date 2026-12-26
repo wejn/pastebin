@@ -2916,6 +2916,137 @@ mod.cmd_edit(Args(), %q, %q)
 			t.Errorf("unexpected directory error output: %s", string(dirOut))
 		}
 	})
+
+	t.Run("per-token 24h inbox rate limit throttles across IPs without affecting other tokens", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "inboxtok.db")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		tok1, err := ts.Create("alice", store.TokenKindInbox, "tok1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok2, err := ts.Create("alice", store.TokenKindInbox, "tok2", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{
+			DatabasePath:           dbPath,
+			UploadsDir:             filepath.Join(dir, "uploads"),
+			MaxFileSize:            1 << 20,
+			InboxMaxPerTokenPerDay: 2,
+			SecretKey:              "test-secret-key-32-bytes-minimum!",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		t.Cleanup(hs.Close)
+
+		post := func(tok, ip string) int {
+			req, _ := http.NewRequest("POST", hs.URL+"/inbox/"+tok, strings.NewReader("body=hello"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Real-IP", ip)
+			r, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+			return r.StatusCode
+		}
+		if got := post(tok1.Value, "198.51.100.1"); got != http.StatusOK {
+			t.Errorf("tok1 upload 1 status=%d, want 200", got)
+		}
+		if got := post(tok1.Value, "198.51.100.2"); got != http.StatusOK {
+			t.Errorf("tok1 upload 2 status=%d, want 200", got)
+		}
+		if got := post(tok1.Value, "198.51.100.3"); got != http.StatusTooManyRequests {
+			t.Errorf("tok1 upload 3 status=%d, want 429", got)
+		}
+		if got := post(tok2.Value, "198.51.100.4"); got != http.StatusOK {
+			t.Errorf("tok2 upload 1 status=%d, want 200", got)
+		}
+	})
+
+	t.Run("min_free_disk_mb guard returns 507 on API and inbox uploads without writing files", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "diskguard.db")
+		uploadsDir := filepath.Join(dir, "uploads")
+		database, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		st := store.New(database)
+		ts := store.NewTokenStore(database)
+		us := store.NewUserStore(database)
+		hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), 4)
+		if err := us.Upsert("alice", string(hash), true); err != nil {
+			t.Fatal(err)
+		}
+		apiTok, err := ts.Create("alice", store.TokenKindAPI, "api", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inboxTok, err := ts.Create("alice", store.TokenKindInbox, "inbox", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		huge := 1 << 30 // 1 PB
+		cfg := &config.Config{
+			DatabasePath:  dbPath,
+			UploadsDir:    uploadsDir,
+			MaxFileSize:   1 << 20,
+			MinFreeDiskMB: &huge,
+			SecretKey:     "test-secret-key-32-bytes-minimum!",
+		}
+		srv, err := server.New(cfg, st, ts, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLogger(log.New(io.Discard, "", 0))
+		hs := httptest.NewServer(srv)
+		t.Cleanup(hs.Close)
+
+		reqAPI, _ := http.NewRequest("POST", hs.URL+"/api/paste", strings.NewReader("body=hello"))
+		reqAPI.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		reqAPI.Header.Set("Authorization", "Bearer "+apiTok.Value)
+		rAPI, err := http.DefaultClient.Do(reqAPI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rAPI.Body.Close()
+		if rAPI.StatusCode != http.StatusInsufficientStorage {
+			t.Errorf("API upload status=%d, want 507", rAPI.StatusCode)
+		}
+
+		reqInbox, _ := http.NewRequest("POST", hs.URL+"/inbox/"+inboxTok.Value, strings.NewReader("body=hello"))
+		reqInbox.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rInbox, err := http.DefaultClient.Do(reqInbox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rInbox.Body.Close()
+		if rInbox.StatusCode != http.StatusInsufficientStorage {
+			t.Errorf("inbox upload status=%d, want 507", rInbox.StatusCode)
+		}
+
+		if entries, err := os.ReadDir(uploadsDir); err == nil && len(entries) != 0 {
+			t.Errorf("expected no files written under uploadsDir, found %d entries", len(entries))
+		}
+	})
 }
 
 

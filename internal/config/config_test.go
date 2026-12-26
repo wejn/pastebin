@@ -369,4 +369,71 @@ users:
 			t.Errorf("expected duplicate token/inbox_token error, got %v", err)
 		}
 	})
+
+	t.Run("validates inbox_max_per_token_per_day and min_free_disk_mb", func(t *testing.T) {
+		const validHash = "$2a$10$6zLTE5WjHCWokj9zwpCre.z6lQg7pWQ7cwzAEpPwZyZ2EKy7E2hhq"
+		pDef := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		cfgDef, err := Load(pDef)
+		if err != nil {
+			t.Fatalf("Load default failed: %v", err)
+		}
+		if cfgDef.InboxTokenDailyLimit() != 200 {
+			t.Errorf("InboxTokenDailyLimit() = %d, want 200", cfgDef.InboxTokenDailyLimit())
+		}
+		if cfgDef.MinFreeDiskBytes() != 100*1024*1024 {
+			t.Errorf("MinFreeDiskBytes() = %d, want 100MB", cfgDef.MinFreeDiskBytes())
+		}
+
+		pZero := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+inbox_max_per_token_per_day: 25
+min_free_disk_mb: 0
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		cfgZero, err := Load(pZero)
+		if err != nil {
+			t.Fatalf("Load custom failed: %v", err)
+		}
+		if cfgZero.InboxTokenDailyLimit() != 25 {
+			t.Errorf("InboxTokenDailyLimit() = %d, want 25", cfgZero.InboxTokenDailyLimit())
+		}
+		if cfgZero.MinFreeDiskBytes() != 0 {
+			t.Errorf("MinFreeDiskBytes() = %d, want 0 (disabled)", cfgZero.MinFreeDiskBytes())
+		}
+
+		pCustom := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+min_free_disk_mb: 256
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+		cfgCustom, err := Load(pCustom)
+		if err != nil {
+			t.Fatalf("Load custom min_free_disk_mb failed: %v", err)
+		}
+		if cfgCustom.MinFreeDiskBytes() != 256*1024*1024 {
+			t.Errorf("MinFreeDiskBytes() = %d, want 256MB", cfgCustom.MinFreeDiskBytes())
+		}
+
+		for _, field := range []string{"inbox_max_per_token_per_day", "min_free_disk_mb"} {
+			pNeg := writeTempConfig(t, `
+secret_key: "0123456789abcdef0123456789abcdef"
+`+field+`: -1
+users:
+  - username: alice
+    password_hash: "`+validHash+`"
+`)
+			if _, err := Load(pNeg); err == nil || !strings.Contains(err.Error(), field) {
+				t.Errorf("expected error for negative %s, got %v", field, err)
+			}
+		}
+	})
 }

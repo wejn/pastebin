@@ -74,6 +74,7 @@ type Server struct {
 	loginUserLimiter      *rateLimiter
 	passwordChangeLimiter *rateLimiter
 	inboxLimiter          *rateLimiter
+	inboxTokenLimiter     *rateLimiter
 	inboxFailLimiter      *rateLimiter
 	bearerFailLimiter     *rateLimiter
 	pasteLocks            [64]sync.Mutex
@@ -104,6 +105,7 @@ func New(cfg *config.Config, st *store.Store, ts *store.TokenStore, us *store.Us
 		loginUserLimiter:      newRateLimiter(10, time.Minute, 4096),
 		passwordChangeLimiter: newRateLimiter(10, time.Minute, 4096),
 		inboxLimiter:          newRateLimiter(cfg.InboxRateLimit(), time.Minute, 4096),
+		inboxTokenLimiter:     newRateLimiter(cfg.InboxTokenDailyLimit(), 24*time.Hour, 4096),
 		inboxFailLimiter:      newRateLimiter(30, time.Minute, 4096),
 		bearerFailLimiter:     newRateLimiter(30, time.Minute, 4096),
 		logger:                log.Default(),
@@ -632,6 +634,27 @@ func parseFormOrMultipart(r *http.Request, maxMem int64) error {
 	return r.ParseForm()
 }
 
+func (s *Server) hasFreeDisk(incomingBytes int64) bool {
+	minFree := s.cfg.MinFreeDiskBytes()
+	if minFree == 0 {
+		return true
+	}
+	avail, err := freeDiskBytes(s.cfg.UploadsDir)
+	if err != nil {
+		s.logger.Printf("statfs %s: %v", s.cfg.UploadsDir, err)
+		return true
+	}
+	need := minFree
+	if incomingBytes > 0 {
+		inc := uint64(incomingBytes)
+		if inc > math.MaxUint64-need {
+			return false
+		}
+		need += inc
+	}
+	return avail >= need
+}
+
 func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 	ipKey := rateLimitKey(s.clientIP(r))
 	if !s.inboxFailLimiter.check(ipKey) {
@@ -653,6 +676,14 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 	if u, err := s.users.Get(owner); err != nil || u.Disabled {
 		s.inboxFailLimiter.record(ipKey)
 		jsonErr(w, http.StatusUnauthorized, "invalid inbox token")
+		return
+	}
+	if !s.inboxTokenLimiter.allow(strconv.FormatInt(tok.ID, 10)) {
+		jsonErr(w, http.StatusTooManyRequests, "too many uploads for this inbox token, try again later")
+		return
+	}
+	if !s.hasFreeDisk(0) {
+		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 		return
 	}
 
@@ -709,6 +740,10 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
 			return
 		}
+		if !s.hasFreeDisk(mh.Size) {
+			jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
+			return
+		}
 		cleanName := sanitizeFilename(mh.Filename)
 		if cleanName == "" {
 			cleanName = pasteID
@@ -748,6 +783,10 @@ func (s *Server) inboxCreate(w http.ResponseWriter, r *http.Request) {
 		data := []byte(bodyText)
 		if int64(len(data)) > s.cfg.MaxFileSize {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
+			return
+		}
+		if !s.hasFreeDisk(int64(len(data))) {
+			jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 			return
 		}
 		customName := sanitizeFilename(r.FormValue("filename"))
@@ -815,6 +854,10 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
+	if !s.hasFreeDisk(0) {
+		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
+		return
+	}
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
 	if err := parseFormOrMultipart(r, s.multipartMaxMemory()); err != nil {
 		if isMaxBytesError(err) {
@@ -869,6 +912,10 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
 			return
 		}
+		if !s.hasFreeDisk(mh.Size) {
+			jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
+			return
+		}
 		cleanName := sanitizeFilename(mh.Filename)
 		if cleanName == "" {
 			cleanName = pasteID
@@ -909,6 +956,10 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 		data := []byte(bodyText)
 		if int64(len(data)) > s.cfg.MaxFileSize {
 			jsonErr(w, http.StatusRequestEntityTooLarge, "body too large")
+			return
+		}
+		if !s.hasFreeDisk(int64(len(data))) {
+			jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 			return
 		}
 		customName := sanitizeFilename(r.FormValue("filename"))
@@ -1190,6 +1241,10 @@ func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request) {
 	var oldFilePath string
 	if paste.FilePath.Valid {
 		if newBody != curBody {
+			if !s.hasFreeDisk(int64(len(newBody))) {
+				jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
+				return
+			}
 			oldFilePath = paste.FilePath.String
 			newPath := filepath.Join(filepath.Dir(oldFilePath), paste.ID+".edit-"+newID()+filepath.Ext(oldFilePath))
 			if err := writeFileAtomic(newPath, []byte(newBody)); err != nil {
@@ -1392,6 +1447,10 @@ func (s *Server) apiRevisionRestore(w http.ResponseWriter, r *http.Request) {
 	var oldFilePath string
 	if paste.FilePath.Valid {
 		if rev.Body != curBody {
+			if !s.hasFreeDisk(int64(len(rev.Body))) {
+				jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
+				return
+			}
 			oldFilePath = paste.FilePath.String
 			newPath := filepath.Join(filepath.Dir(oldFilePath), paste.ID+".edit-"+newID()+filepath.Ext(oldFilePath))
 			if err := writeFileAtomic(newPath, []byte(rev.Body)); err != nil {

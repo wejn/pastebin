@@ -144,6 +144,10 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusUnprocessableEntity, "paste is not an editable image")
 		return
 	}
+	if !s.hasFreeDisk(0) {
+		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
+		return
+	}
 	s.limitBody(w, r, s.cfg.MaxFileSize+64*1024)
 	if err := r.ParseMultipartForm(multipartMemLimit); err != nil {
 		if isMaxBytesError(err) {
@@ -182,6 +186,10 @@ func (s *Server) apiImageUpdate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	if !s.hasFreeDisk(int64(len(data))) {
+		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
+		return
+	}
 
 	filename := filenameForImageType(paste.Filename.String, paste.ID, ct)
 	newRev, err := s.swapPasteFile(paste, user, data, ct, acceptedImageUploads[ct], filename, paste.Title.String)
@@ -204,6 +212,10 @@ func (s *Server) restoreImageRevision(w http.ResponseWriter, r *http.Request, us
 	data, err := os.ReadFile(rev.FilePath.String)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "cannot read revision file")
+		return
+	}
+	if !s.hasFreeDisk(int64(len(data))) {
+		jsonErr(w, http.StatusInsufficientStorage, "insufficient storage space")
 		return
 	}
 	// Archive files keep the original extension, so a restored revision lands

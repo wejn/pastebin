@@ -42,14 +42,16 @@ type Config struct {
 	DatabasePath      string   `yaml:"database_path"`
 	UploadsDir        string   `yaml:"uploads_dir"`
 	MaxFileSize       int64    `yaml:"max_file_size"`
-	SessionTTLDays    int      `yaml:"session_ttl_days"`
-	SessionMaxAgeDays int      `yaml:"session_max_age_days"`
-	InboxMaxPerMinute int      `yaml:"inbox_max_per_minute"`
-	MaxRevisions      int      `yaml:"max_revisions"`
-	RawInlineHTML     *bool    `yaml:"raw_inline_html"`
-	TrustedProxies    []string `yaml:"trusted_proxies"`
-	SecretKey         string   `yaml:"secret_key"`
-	Users             []User   `yaml:"users"`
+	SessionTTLDays         int      `yaml:"session_ttl_days"`
+	SessionMaxAgeDays      int      `yaml:"session_max_age_days"`
+	InboxMaxPerMinute      int      `yaml:"inbox_max_per_minute"`
+	InboxMaxPerTokenPerDay int      `yaml:"inbox_max_per_token_per_day"`
+	MinFreeDiskMB          *int     `yaml:"min_free_disk_mb"`
+	MaxRevisions           int      `yaml:"max_revisions"`
+	RawInlineHTML          *bool    `yaml:"raw_inline_html"`
+	TrustedProxies         []string `yaml:"trusted_proxies"`
+	SecretKey              string   `yaml:"secret_key"`
+	Users                  []User   `yaml:"users"`
 }
 
 // AllowRawInlineHTML reports whether HTML/XHTML/XML/SVG pastes are rendered inline
@@ -98,6 +100,26 @@ func (c *Config) InboxRateLimit() int {
 		return c.InboxMaxPerMinute
 	}
 	return 30
+}
+
+// InboxTokenDailyLimit returns the max inbox uploads per token per 24 hours, defaulting to 200.
+func (c *Config) InboxTokenDailyLimit() int {
+	if c.InboxMaxPerTokenPerDay > 0 {
+		return c.InboxMaxPerTokenPerDay
+	}
+	return 200
+}
+
+// MinFreeDiskBytes returns the minimum free disk space required on uploads_dir
+// before accepting writes, defaulting to 100 MB. An explicit value <= 0 disables the guard.
+func (c *Config) MinFreeDiskBytes() uint64 {
+	if c.MinFreeDiskMB == nil {
+		return 100 * 1024 * 1024
+	}
+	if *c.MinFreeDiskMB <= 0 {
+		return 0
+	}
+	return uint64(*c.MinFreeDiskMB) * 1024 * 1024
 }
 
 // ParseTrustedProxies parses a list of IP addresses or CIDR prefixes.
@@ -193,6 +215,12 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.InboxMaxPerMinute < 0 {
 		return nil, fmt.Errorf("inbox_max_per_minute must not be negative")
+	}
+	if cfg.InboxMaxPerTokenPerDay < 0 {
+		return nil, fmt.Errorf("inbox_max_per_token_per_day must not be negative")
+	}
+	if cfg.MinFreeDiskMB != nil && *cfg.MinFreeDiskMB < 0 {
+		return nil, fmt.Errorf("min_free_disk_mb must not be negative")
 	}
 	if cfg.MaxRevisions < 0 {
 		return nil, fmt.Errorf("max_revisions must not be negative")
