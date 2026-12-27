@@ -414,3 +414,11 @@ revoked_sessions -- jti, expires_at
 ```
 
 Migration runs automatically on startup via `CREATE TABLE IF NOT EXISTS` and additive `ALTER TABLE` statements. No separate migration tool.
+
+## LLM disclosure
+
+No LLMs were harmed during development of this software.
+
+But, I also haven't written a single line of it[^1]; this is all iterated on with Claude and Gemini Neon High.
+
+[^1]: Except for the disclosure itself, obviously.
